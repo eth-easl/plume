@@ -5,13 +5,16 @@
 #include "plume/catalog/plume_remote.hpp"
 #include "plume/common/result.hpp"
 #include "plume/execution/operators/aggregate.hpp"
+#include "plume/execution/operators/expand.hpp"
 #include "plume/execution/operators/filter.hpp"
 #include "plume/execution/operators/join.hpp"
 #include "plume/execution/operators/limit.hpp"
 #include "plume/execution/operators/projection.hpp"
 #include "plume/execution/operators/sort.hpp"
 #include "plume/execution/operators/top_n.hpp"
+#include "plume/execution/operators/window.hpp"
 #include "plume/expression/expression.hpp"
+#include "plume/expression/function_registry.hpp"
 #include "plume/parser/expression_translator.hpp"
 #include "plume/parser/physical_plan.hpp"
 #include "plume/parser/plan_builder.hpp"
@@ -33,6 +36,7 @@
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
+#include "duckdb/planner/operator/logical_distinct.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
@@ -40,7 +44,10 @@
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
+#include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_top_n.hpp"
+#include "duckdb/planner/operator/logical_window.hpp"
+#include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/common/types/decimal.hpp"
 
 #include <algorithm>
@@ -195,10 +202,6 @@ Result<PlanBuilder::SharedOpNode> Converter::BuildFilter(duckdb::LogicalFilter &
 }
 
 Result<PlanBuilder::SharedOpNode> Converter::BuildAggregate(duckdb::LogicalAggregate &agg) {
-    if (agg.grouping_sets.size() > 1) {
-        return Error("GROUPING SETS / ROLLUP / CUBE not supported.", ErrorKind::NotImplemented);
-    }
-    
     TRY(auto prev, Build(*agg.children[0]));
 
     std::vector<ExprNode> groups;
@@ -215,6 +218,90 @@ Result<PlanBuilder::SharedOpNode> Converter::BuildAggregate(duckdb::LogicalAggre
         aggs.push_back(std::move(spec));
     }
 
+    if (agg.grouping_sets.size() <= 1 && agg.grouping_functions.empty()) {
+        return BuildGroupedAggregate(std::move(prev), std::move(groups), std::move(aggs), agg);
+    }
+    return BuildGroupingSets(std::move(prev), std::move(groups), std::move(aggs), agg);
+}
+
+Result<PlanBuilder::SharedOpNode> Converter::BuildGroupingSets(PlanBuilder::SharedOpNode prev,
+        std::vector<ExprNode> groups, std::vector<exec::AggregateSpec> aggs, duckdb::LogicalAggregate &agg) {
+    // Every input row is expanded into one row per grouping set (keys outside the set NULL, plus the
+    // set's id and GROUPING() values), then aggregated by the keys, the id and the GROUPING() values.
+    const auto num_input = static_cast<uint32_t>(prev->output_schema.columns.size());
+    const auto num_groups = static_cast<uint32_t>(groups.size());
+    const auto num_funcs = static_cast<uint32_t>(agg.grouping_functions.size());
+    const ColumnType kBigint{TypeId::INT64};
+
+    std::vector<duckdb::GroupingSet> sets = agg.grouping_sets;
+    if (sets.empty()) {
+        duckdb::GroupingSet all;
+        for (duckdb::idx_t i = 0; i < num_groups; i++) {
+            all.insert(duckdb::ProjectionIndex(i));
+        }
+        sets.push_back(std::move(all));
+    }
+
+    auto expand = std::make_shared<exec::ExpandTemplate>();
+    for (size_t k = 0; k < sets.size(); k++) {
+        const auto &set = sets[k];
+        std::vector<ExprNode> list;
+        for (uint32_t c = 0; c < num_input; c++) {
+            list.push_back(expr::ExprNode::Reference(c, prev->output_schema.columns[c].type));
+        }
+        for (uint32_t g = 0; g < num_groups; g++) {
+            if (set.count(duckdb::ProjectionIndex(g))) {
+                list.push_back(groups[g]);
+            } else {
+                const auto type = groups[g].return_type;
+                list.push_back(expr::ExprNode::Constant(duckdb::Value(ToLogicalType(type)), type));
+            }
+        }
+        list.push_back(expr::ExprNode::Constant(duckdb::Value::BIGINT(static_cast<int64_t>(k)), kBigint));
+        for (const auto &func : agg.grouping_functions) {
+            int64_t value = 0;
+            for (size_t i = 0; i < func.size(); i++) {
+                if (!set.count(func[i])) {
+                    value += int64_t(1) << (func.size() - (i + 1));
+                }
+            }
+            list.push_back(expr::ExprNode::Constant(duckdb::Value::BIGINT(value), kBigint));
+        }
+        expand->projections.push_back(std::move(list));
+    }
+    Schema expanded = exec::ExpandSchema(*expand, prev->output_schema);
+    auto cur = builder_.After(std::move(prev), std::move(expand), expanded);
+
+    // group by keys ++ id ++ GROUPING() values
+    std::vector<ExprNode> keys;
+    for (uint32_t i = 0; i < num_groups + 1 + num_funcs; i++) {
+        keys.push_back(expr::ExprNode::Reference(num_input + i, expanded.columns[num_input + i].type));
+    }
+    TRY(auto aggregated, BuildGroupedAggregate(std::move(cur), std::move(keys), std::move(aggs), agg));
+
+    // DuckDB's layout: keys, aggregates, GROUPING() values
+    const auto &out = aggregated->output_schema;
+    const auto num_aggs = static_cast<uint32_t>(out.columns.size()) - (num_groups + 1 + num_funcs);
+    auto proj = std::make_shared<exec::ProjectionTemplate>();
+    Schema final_schema;
+    auto add = [&](uint32_t idx) {
+        proj->projections.push_back(expr::ExprNode::Reference(idx, out.columns[idx].type));
+        final_schema.columns.push_back(out.columns[idx]);
+    };
+    for (uint32_t g = 0; g < num_groups; g++) {
+        add(g);
+    }
+    for (uint32_t a = 0; a < num_aggs; a++) {
+        add(num_groups + 1 + num_funcs + a);
+    }
+    for (uint32_t f = 0; f < num_funcs; f++) {
+        add(num_groups + 1 + f);
+    }
+    return builder_.After(std::move(aggregated), std::move(proj), std::move(final_schema));
+}
+
+Result<PlanBuilder::SharedOpNode> Converter::BuildGroupedAggregate(PlanBuilder::SharedOpNode prev,
+        std::vector<ExprNode> groups, std::vector<exec::AggregateSpec> aggs, duckdb::LogicalAggregate &agg) {
     const uint32_t num_groups = static_cast<uint32_t>(groups.size());
     bool two_phase = cfg_.early_aggregation;
     bool has_distinct = false;
@@ -380,6 +467,112 @@ Result<PlanBuilder::SharedOpNode> Converter::BuildAggregate(duckdb::LogicalAggre
     return cur;
 }
 
+Result<PlanBuilder::SharedOpNode> Converter::BuildWindow(duckdb::LogicalWindow &window) {
+    TRY(auto prev, Build(*window.children[0]));
+
+    auto t = std::make_shared<exec::WindowTemplate>();
+    for (auto &e : window.expressions) {
+        if (e->GetExpressionClass() != duckdb::ExpressionClass::BOUND_WINDOW) {
+            return Error("Unexpected expression in a WINDOW operator.", ErrorKind::NotImplemented);
+        }
+        auto &w = e->Cast<duckdb::BoundWindowExpression>();
+        if (w.Filter() || w.Distinct() || w.IgnoreNulls() || !w.ArgOrders().empty() ||
+            w.WindowExclude() != duckdb::WindowExcludeMode::NO_OTHER) {
+            return Error("Window FILTER / DISTINCT / IGNORE NULLS / EXCLUDE / ordered arguments are not supported.",
+                         ErrorKind::NotImplemented);
+        }
+        exec::WindowFunctionSpec spec;
+        spec.return_type = FromLogicalType(w.GetReturnType());
+        switch (w.GetExpressionType()) {
+        case duckdb::ExpressionType::WINDOW_AGGREGATE:
+            spec.kind = exec::WindowFunctionKind::AGGREGATE;
+            break;
+        case duckdb::ExpressionType::WINDOW_ROW_NUMBER:
+            spec.kind = exec::WindowFunctionKind::ROW_NUMBER;
+            break;
+        case duckdb::ExpressionType::WINDOW_RANK:
+            spec.kind = exec::WindowFunctionKind::RANK;
+            break;
+        case duckdb::ExpressionType::WINDOW_RANK_DENSE:
+            spec.kind = exec::WindowFunctionKind::DENSE_RANK;
+            break;
+        default:
+            return Error("Window function '" + w.GetName().GetIdentifierName() + "' is not supported.",
+                         ErrorKind::NotImplemented);
+        }
+        for (auto &p : w.Partitions()) {
+            TRY(auto part, TranslateExpression(*p));
+            spec.partitions.push_back(std::move(part));
+        }
+        for (auto &o : w.OrderBy()) {
+            exec::SortKey key;
+            TRY(key.expr, TranslateExpression(*o.expression));
+            key.order = o.type == duckdb::OrderType::DESCENDING ? exec::SortOrder::DESCENDING
+                                                                 : exec::SortOrder::ASCENDING;
+            key.null_order = o.null_order == duckdb::OrderByNullType::NULLS_FIRST ? exec::NullOrder::NULLS_FIRST
+                                                                                    : exec::NullOrder::NULLS_LAST;
+            spec.orders.push_back(std::move(key));
+        }
+        if (spec.kind == exec::WindowFunctionKind::AGGREGATE) {
+            if (!w.AggregateFunction()) {
+                return Error("Window aggregate without an aggregate function.", ErrorKind::NotImplemented);
+            }
+            spec.func_name = w.AggregateFunction()->GetName().GetIdentifierName();
+            std::vector<duckdb::LogicalType> arg_types;
+            for (auto &child : w.GetChildren()) {
+                TRY(auto arg, TranslateExpression(*child));
+                arg_types.push_back(ToLogicalType(arg.return_type));
+                spec.arguments.push_back(std::move(arg));
+            }
+            TRYV(expr::ResolveAggregateFunction(spec.func_name, arg_types));
+
+            using B = duckdb::WindowBoundary;
+            const B start = w.WindowStart();
+            const B end = w.WindowEnd();
+            if (spec.orders.empty() || (start == B::UNBOUNDED_PRECEDING && end == B::UNBOUNDED_FOLLOWING)) {
+                spec.frame = exec::WindowFrame::PARTITION; // without ORDER BY every row is a peer
+            } else if (start == B::UNBOUNDED_PRECEDING && end == B::CURRENT_ROW_ROWS) {
+                spec.frame = exec::WindowFrame::ROWS_TO_CURRENT;
+            } else if (start == B::UNBOUNDED_PRECEDING && end == B::CURRENT_ROW_RANGE) {
+                spec.frame = exec::WindowFrame::RANGE_TO_CURRENT;
+            } else {
+                return Error("Window frame is not supported.", ErrorKind::NotImplemented);
+            }
+        } else if (!w.GetChildren().empty()) {
+            return Error("Window function arguments are not supported.", ErrorKind::NotImplemented);
+        }
+        t->functions.push_back(std::move(spec));
+    }
+    if (t->functions.empty()) {
+        return prev;
+    }
+
+    // Split by the partition columns if every function partitions by the same plain columns.
+    std::vector<uint32_t> keys;
+    bool keyed = !t->functions[0].partitions.empty();
+    for (const auto &p : t->functions[0].partitions) {
+        if (p.kind != expr::ExprKind::REFERENCE) {
+            keyed = false;
+            break;
+        }
+        keys.push_back(p.ref_index);
+    }
+    for (const auto &f : t->functions) {
+        keyed = keyed && f.partitions.size() == t->functions[0].partitions.size();
+        for (size_t i = 0; keyed && i < f.partitions.size(); i++) {
+            keyed = f.partitions[i].Equals(t->functions[0].partitions[i]);
+        }
+    }
+    const uint64_t rows = window.children[0]->has_estimated_cardinality ? window.children[0]->estimated_cardinality
+                                                                         : 0;
+    const uint32_t splits = keyed ? (rows ? SplitCount(rows) : cfg_.max_splits) : 1;
+    if (!keyed) {
+        keys.clear();
+    }
+    Schema out = exec::WindowSchema(*t, prev->output_schema);
+    return builder_.Shuffle(std::move(prev), std::move(t), std::move(out), std::move(keys), splits);
+}
+
 Result<PlanBuilder::SharedOpNode> Converter::BuildLimit(duckdb::LogicalLimit &limit) {
     TRY(auto prev, Build(*limit.children[0]));
     
@@ -448,6 +641,70 @@ Result<PlanBuilder::SharedOpNode> Converter::BuildTopN(duckdb::LogicalTopN &top)
     Schema schema = prev->output_schema; // top-n preserves schema
     // FIXME: We have not yet implemented a parallel top-n. As a result, this needs to gather all rows here.
     return builder_.Shuffle(std::move(prev), std::move(t), std::move(schema), {}, 1);
+}
+
+PlanBuilder::SharedOpNode Converter::DistinctRows(PlanBuilder::SharedOpNode node, uint64_t estimated_rows) {
+    auto t = std::make_shared<exec::AggregateTemplate>();
+    std::vector<uint32_t> keys;
+    for (uint32_t i = 0; i < node->output_schema.columns.size(); i++) {
+        t->group_keys.push_back(expr::ExprNode::Reference(i, node->output_schema.columns[i].type));
+        keys.push_back(i);
+    }
+    Schema out = exec::AggregateSchema(*t, node->output_schema);
+    return builder_.Shuffle(std::move(node), std::move(t), std::move(out), std::move(keys), SplitCount(estimated_rows));
+}
+
+Result<PlanBuilder::SharedOpNode> Converter::BuildDistinct(duckdb::LogicalDistinct &distinct) {
+    if (distinct.order_by) {
+        return Error("DISTINCT ON with ORDER BY is not supported.", ErrorKind::NotImplemented);
+    }
+    TRY(auto prev, Build(*distinct.children[0]));
+    const auto num_cols = static_cast<uint32_t>(prev->output_schema.columns.size());
+    const uint64_t estimated_rows = distinct.has_estimated_cardinality ? distinct.estimated_cardinality
+                                                                       : distinct.children[0]->estimated_cardinality;
+
+    // The targets as input columns.
+    std::vector<uint32_t> targets;
+    for (auto &e : distinct.distinct_targets) {
+        if (e->GetExpressionClass() != duckdb::ExpressionClass::BOUND_REF) {
+            return Error("DISTINCT over an expression is not supported.", ErrorKind::NotImplemented);
+        }
+        targets.push_back(static_cast<uint32_t>(e->Cast<duckdb::BoundReferenceExpression>().Index()));
+    }
+    std::vector<uint32_t> sorted_targets = targets;
+    std::sort(sorted_targets.begin(), sorted_targets.end());
+    sorted_targets.erase(std::unique(sorted_targets.begin(), sorted_targets.end()), sorted_targets.end());
+    bool all_columns = sorted_targets.size() == num_cols;
+    if (all_columns) {
+        return DistinctRows(std::move(prev), estimated_rows);
+    }
+
+    // DISTINCT ON: group by the targets, any (the first) value of every other column.
+    auto t = std::make_shared<exec::AggregateTemplate>();
+    std::vector<int64_t> out_pos(num_cols, -1);
+    for (uint32_t c : sorted_targets) {
+        out_pos[c] = static_cast<int64_t>(t->group_keys.size());
+        t->group_keys.push_back(expr::ExprNode::Reference(c, prev->output_schema.columns[c].type));
+    }
+    for (uint32_t c = 0; c < num_cols; c++) {
+        if (out_pos[c] >= 0) {
+            continue;
+        }
+        const ColumnType &type = prev->output_schema.columns[c].type;
+        out_pos[c] = static_cast<int64_t>(t->group_keys.size() + t->aggregates.size());
+        t->aggregates.push_back({"first", type, {expr::ExprNode::Reference(c, type)}});
+    }
+    Schema agg_out = exec::AggregateSchema(*t, prev->output_schema);
+    Schema in_schema = prev->output_schema;
+    auto cur = builder_.Shuffle(std::move(prev), std::move(t), agg_out, sorted_targets, SplitCount(estimated_rows));
+
+    // back into the input's column order
+    auto proj = std::make_shared<exec::ProjectionTemplate>();
+    for (uint32_t c = 0; c < num_cols; c++) {
+        const auto pos = static_cast<uint32_t>(out_pos[c]);
+        proj->projections.push_back(expr::ExprNode::Reference(pos, agg_out.columns[pos].type));
+    }
+    return builder_.After(std::move(cur), std::move(proj), std::move(in_schema));
 }
 
 Result<PlanBuilder::SharedOpNode> Converter::BuildGet(duckdb::LogicalGet &get) {
@@ -959,6 +1216,76 @@ Result<PlanBuilder::SharedOpNode> Converter::BuildMaterializedCTE(duckdb::Logica
     return body;
 }
 
+Result<PlanBuilder::SharedOpNode> Converter::BuildSetOperation(duckdb::LogicalSetOperation &setop) {
+    std::vector<PlanBuilder::SharedOpNode> inputs;
+    uint64_t total_rows = 0;
+    for (auto &child : setop.children) {
+        TRY(auto in, Build(*child));
+        inputs.push_back(std::move(in));
+        total_rows += child->has_estimated_cardinality ? child->estimated_cardinality : 0;
+    }
+    if (inputs.empty()) {
+        return Error("Set operation without inputs.", ErrorKind::NotImplemented);
+    }
+    Schema schema = inputs[0]->output_schema;
+    for (size_t i = 1; i < inputs.size(); i++) {
+        const auto &cols = inputs[i]->output_schema.columns;
+        if (cols.size() != schema.columns.size()) {
+            return Error("Set operation inputs differ in their column count.", ErrorKind::InvalidInput);
+        }
+        for (size_t c = 0; c < cols.size(); c++) {
+            if (!(cols[c].type == schema.columns[c].type)) {
+                return Error("Set operation inputs differ in their column types.", ErrorKind::NotImplemented);
+            }
+            schema.columns[c].nullable = schema.columns[c].nullable || cols[c].nullable;
+        }
+    }
+    const uint64_t estimated_rows = setop.has_estimated_cardinality ? setop.estimated_cardinality : total_rows;
+
+    PlanBuilder::SharedOpNode cur;
+    switch (setop.type) {
+    case LogicalOperatorType::LOGICAL_UNION: {
+        const uint32_t splits = SplitCount(total_rows);
+        std::vector<uint32_t> keys;
+        if (splits > 1) {
+            keys.resize(schema.columns.size());
+            std::iota(keys.begin(), keys.end(), 0);
+        }
+        cur = builder_.Union(inputs, schema, keys, splits);
+        break;
+    }
+    case LogicalOperatorType::LOGICAL_EXCEPT:
+    case LogicalOperatorType::LOGICAL_INTERSECT: {
+        if (inputs.size() != 2) {
+            return Error("EXCEPT / INTERSECT must have exactly two inputs.", ErrorKind::InvalidInput);
+        }
+        if (setop.setop_all) {
+            return Error("EXCEPT ALL / INTERSECT ALL are not supported.", ErrorKind::NotImplemented);
+        }
+        // Like DuckDB: an ANTI (EXCEPT) or SEMI (INTERSECT) join over every column, NULLs matching.
+        std::vector<uint32_t> keys(schema.columns.size());
+        std::iota(keys.begin(), keys.end(), 0);
+        const auto kind = setop.type == LogicalOperatorType::LOGICAL_EXCEPT ? exec::JoinKind::ANTI
+                                                                             : exec::JoinKind::SEMI;
+        auto t = std::make_shared<exec::JoinTemplate>(keys, keys, inputs[1]->output_schema, kind);
+        t->keys_match_null.assign(keys.size(), true);
+        Schema natural = exec::JoinSchema(*t, inputs[0]->output_schema);
+        const uint64_t left_rows = setop.children[0]->estimated_cardinality;
+        const uint64_t right_rows = setop.children[1]->estimated_cardinality;
+        const uint32_t splits = SplitCount(std::max(left_rows, right_rows));
+        cur = builder_.Join(inputs[0], inputs[1], std::move(t), std::move(natural), keys, keys, splits, splits);
+        break;
+    }
+    default:
+        return Error("Unsupported set operation '" + setop.GetName() + "'.", ErrorKind::NotImplemented);
+    }
+
+    if (!setop.setop_all) {
+        cur = DistinctRows(std::move(cur), estimated_rows);
+    }
+    return cur;
+}
+
 Result<PlanBuilder::SharedOpNode> Converter::Build(duckdb::LogicalOperator &op) {
     Result<PlanBuilder::SharedOpNode> built = PlanBuilder::SharedOpNode{};
     switch (op.type) {
@@ -974,6 +1301,10 @@ Result<PlanBuilder::SharedOpNode> Converter::Build(duckdb::LogicalOperator &op) 
         built = BuildAggregate(op.Cast<duckdb::LogicalAggregate>());
         break;
 
+    case LogicalOperatorType::LOGICAL_WINDOW:
+        built = BuildWindow(op.Cast<duckdb::LogicalWindow>());
+        break;
+
     case LogicalOperatorType::LOGICAL_LIMIT:
         built = BuildLimit(op.Cast<duckdb::LogicalLimit>());
         break;
@@ -984,6 +1315,10 @@ Result<PlanBuilder::SharedOpNode> Converter::Build(duckdb::LogicalOperator &op) 
 
     case LogicalOperatorType::LOGICAL_TOP_N:
         built = BuildTopN(op.Cast<duckdb::LogicalTopN>());
+        break;
+
+    case LogicalOperatorType::LOGICAL_DISTINCT:
+        built = BuildDistinct(op.Cast<duckdb::LogicalDistinct>());
         break;
 
     case LogicalOperatorType::LOGICAL_GET:
@@ -1028,6 +1363,12 @@ Result<PlanBuilder::SharedOpNode> Converter::Build(duckdb::LogicalOperator &op) 
         built = BuildCrossProduct(op.Cast<duckdb::LogicalCrossProduct>());
         break;
 
+    case LogicalOperatorType::LOGICAL_UNION:
+    case LogicalOperatorType::LOGICAL_EXCEPT:
+    case LogicalOperatorType::LOGICAL_INTERSECT:
+        built = BuildSetOperation(op.Cast<duckdb::LogicalSetOperation>());
+        break;
+
     case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
         built = BuildMaterializedCTE(op.Cast<duckdb::LogicalMaterializedCTE>());
         break;
@@ -1070,7 +1411,11 @@ void NameOutputColumns(duckdb::LogicalOperator &root, Schema &schema) {
 
 Result<std::unique_ptr<PhysicalPlan>> BuildPhysicalPlan(duckdb::Connection &con, 
         const std::string &sql, const SourceCatalog &sources, const ConverterConfig &config) {
-    auto disable = con.Query("SET disabled_optimizers='compressed_materialization'");
+    // partial_aggregate_pushdown and grouping_sets rewrite aggregates into exported aggregate states
+    // (AGGREGATE_STATE columns, combine_aggr/finalize), which Plume does not support. Plume
+    // pre-aggregates itself and expands grouping sets (BuildGroupingSets) instead.
+    auto disable = con.Query(
+        "SET disabled_optimizers='compressed_materialization,partial_aggregate_pushdown,grouping_sets'");
     if (disable->HasError()) {
         return Error("Failed to configure optimizer: " + disable->GetError(), ErrorKind::InvalidInput);
     }
@@ -1078,7 +1423,9 @@ Result<std::unique_ptr<PhysicalPlan>> BuildPhysicalPlan(duckdb::Connection &con,
     TRY(auto plan, TryCatch([&] { return con.ExtractPlan(sql); }));
 
     Converter converter(con, sources, config);
-    TRY(auto physical, converter.Convert(*plan));
+    // DuckDB code called while converting (types, functions, ...) may throw.
+    TRY(auto converted, TryCatch([&] { return converter.Convert(*plan); }));
+    TRY(auto physical, std::move(converted));
 
     NameOutputColumns(*plan, physical->output_schema);
     return physical;

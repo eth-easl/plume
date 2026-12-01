@@ -2,12 +2,14 @@
 
 #include "plume/execution/operators/aggregate.hpp"
 #include "plume/execution/operators/dynamic_filter.hpp"
+#include "plume/execution/operators/expand.hpp"
 #include "plume/execution/operators/filter.hpp"
 #include "plume/execution/operators/join.hpp"
 #include "plume/execution/operators/limit.hpp"
 #include "plume/execution/operators/projection.hpp"
 #include "plume/execution/operators/sort.hpp"
 #include "plume/execution/operators/top_n.hpp"
+#include "plume/execution/operators/window.hpp"
 
 #include "duckdb/common/serializer/deserializer.hpp"
 
@@ -96,6 +98,34 @@ std::shared_ptr<OperatorTemplate> OperatorTemplate::DeserializeOperator(OpType t
         t->max_values = d.ReadProperty<uint32_t>(103, "max_values");
         t->bloom_bits = d.ReadProperty<uint64_t>(104, "bloom_bits");
         t->filter_id = d.ReadPropertyWithExplicitDefault<uint32_t>(105, "filter_id", 0);
+        return t;
+    }
+    case OpType::WINDOW: {
+        auto t = std::make_shared<WindowTemplate>();
+        d.ReadList(101, "functions", [&](duckdb::Deserializer::List &list, duckdb::idx_t /*i*/) {
+            t->functions.push_back(list.ReadElement<WindowFunctionSpec>());
+        });
+        return t;
+    }
+    case OpType::EXPAND: {
+        auto t = std::make_shared<ExpandTemplate>();
+        std::vector<uint32_t> lengths;
+        d.ReadList(101, "lengths", [&](duckdb::Deserializer::List &list, duckdb::idx_t /*i*/) {
+            lengths.push_back(list.ReadElement<uint32_t>());
+        });
+        std::vector<expr::ExprNode> flat;
+        d.ReadList(102, "expressions", [&](duckdb::Deserializer::List &list, duckdb::idx_t /*i*/) {
+            flat.push_back(list.ReadElement<expr::ExprNode>());
+        });
+        size_t pos = 0;
+        for (uint32_t len : lengths) {
+            if (pos + len > flat.size()) {
+                throw duckdb::InvalidInputException("Malformed EXPAND operator in pipeline blob");
+            }
+            t->projections.emplace_back(flat.begin() + static_cast<std::ptrdiff_t>(pos),
+                                        flat.begin() + static_cast<std::ptrdiff_t>(pos + len));
+            pos += len;
+        }
         return t;
     }
     default:

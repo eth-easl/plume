@@ -1,6 +1,7 @@
 #pragma once
 
 #include "plume/common/result.hpp"
+#include "plume/execution/operators/aggregate.hpp"
 #include "plume/execution/operators/join.hpp"
 #include "plume/parser/dynamic_filter_planning.hpp"
 #include "plume/parser/physical_plan.hpp"
@@ -25,6 +26,9 @@ class LogicalFilter;
 class LogicalLimit;
 class LogicalOrder;
 class LogicalTopN;
+class LogicalDistinct;
+class LogicalWindow;
+class LogicalSetOperation;
 } // namespace duckdb
 
 namespace plume::parser {
@@ -88,9 +92,17 @@ private:
     Result<PlanBuilder::SharedOpNode> BuildProjection(duckdb::LogicalOperator &op);
     Result<PlanBuilder::SharedOpNode> BuildFilter(duckdb::LogicalFilter &filter);
     Result<PlanBuilder::SharedOpNode> BuildAggregate(duckdb::LogicalAggregate &agg);
+    Result<PlanBuilder::SharedOpNode> BuildGroupedAggregate(PlanBuilder::SharedOpNode prev,
+        std::vector<expr::ExprNode> groups, std::vector<exec::AggregateSpec> aggs, duckdb::LogicalAggregate &agg);
+    Result<PlanBuilder::SharedOpNode> BuildGroupingSets(PlanBuilder::SharedOpNode prev,
+        std::vector<expr::ExprNode> groups, std::vector<exec::AggregateSpec> aggs, duckdb::LogicalAggregate &agg);
+    Result<PlanBuilder::SharedOpNode> BuildWindow(duckdb::LogicalWindow &window);
     Result<PlanBuilder::SharedOpNode> BuildLimit(duckdb::LogicalLimit &limit);
     Result<PlanBuilder::SharedOpNode> BuildOrder(duckdb::LogicalOrder &order);
     Result<PlanBuilder::SharedOpNode> BuildTopN(duckdb::LogicalTopN &top);
+    
+    PlanBuilder::SharedOpNode DistinctRows(PlanBuilder::SharedOpNode node, uint64_t estimated_rows);
+    Result<PlanBuilder::SharedOpNode> BuildDistinct(duckdb::LogicalDistinct &distinct);
 
     Result<PlanBuilder::SharedOpNode> BuildGet(duckdb::LogicalGet &get);
     Result<PlanBuilder::SharedOpNode> BuildChunkGet(duckdb::LogicalColumnDataGet &get);
@@ -103,6 +115,8 @@ private:
     Result<PlanBuilder::SharedOpNode> BuildCrossProduct(duckdb::LogicalCrossProduct &cp);
     
     Result<PlanBuilder::SharedOpNode> BuildMaterializedCTE(duckdb::LogicalMaterializedCTE &cte);
+
+    Result<PlanBuilder::SharedOpNode> BuildSetOperation(duckdb::LogicalSetOperation &setop);
 
     Result<PlanBuilder::SharedOpNode> Build(duckdb::LogicalOperator &op);
 

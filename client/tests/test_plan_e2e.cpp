@@ -6,6 +6,7 @@
 #include "plume/catalog/parquet.hpp"
 #include "plume/catalog/plume_remote.hpp"
 #include "plume/catalog/remote_resolver.hpp"
+#include "plume/catalog/source_scan.hpp"
 #include "plume/dandelion/composition.hpp"
 #include "plume/execution/operators/aggregate.hpp"
 #include "plume/execution/operators/dynamic_filter.hpp"
@@ -1957,3 +1958,139 @@ TEST_CASE("e2e: hash join kinds over duplicate, NULL and long string keys") {
 }
 
 int main() { return plume_test::RunAll(); }
+
+TEST_CASE("e2e: set operations (UNION [ALL], INTERSECT, EXCEPT), serial and split") {
+    duckdb::DuckDB db(nullptr);
+    auto con = MakeDb(db);
+    for (const char *sql : {
+             "SELECT cust, region FROM orders UNION ALL SELECT c_id, name FROM customers",
+             "SELECT cust FROM orders UNION SELECT c_id FROM customers",
+             "SELECT cust FROM orders UNION ALL SELECT c_id FROM customers UNION ALL SELECT t_id FROM tiers",
+             "SELECT cust FROM orders UNION ALL SELECT cust FROM orders",
+             "SELECT cust FROM orders INTERSECT SELECT c_id FROM customers",
+             "SELECT cust FROM orders EXCEPT SELECT c_id FROM customers",
+             "SELECT region, count(*) FROM (SELECT region FROM orders WHERE amount > 20 "
+             "UNION ALL SELECT name FROM customers) t GROUP BY region",
+         }) {
+        ExpectMatch(con, sql, /*ordered=*/false);
+        ExpectMatch(con, sql, /*ordered=*/false, {}, /*pre_aggregate=*/true, /*max_splits=*/4,
+                    /*target_rows_per_split=*/2);
+    }
+}
+
+TEST_CASE("e2e: DISTINCT and DISTINCT ON") {
+    duckdb::DuckDB db(nullptr);
+    auto con = MakeDb(db);
+    ExpectMatch(con, "SELECT DISTINCT region FROM orders", false);
+    ExpectMatch(con, "SELECT DISTINCT cust, region FROM orders", false, {}, true, 4, 2);
+    ExpectMatch(con, "SELECT count(*) FROM (SELECT DISTINCT cust FROM orders) t", false, {}, true, 4, 2);
+    // every region has a single value of the non-key column here, so any pick is deterministic
+    ExpectMatch(con, "SELECT DISTINCT ON (tier) tier, tier * 2 FROM customers", false);
+}
+
+TEST_CASE("e2e: ROLLUP / GROUPING SETS / CUBE with GROUPING()") {
+    duckdb::DuckDB db(nullptr);
+    auto con = MakeDb(db);
+    for (const char *sql : {
+             "SELECT region, cust, sum(amount), count(*) FROM orders GROUP BY ROLLUP (region, cust)",
+             "SELECT region, cust, avg(amount), grouping(region), grouping(region, cust) "
+             "FROM orders GROUP BY CUBE (region, cust)",
+             "SELECT region, cust, max(amount) FROM orders GROUP BY GROUPING SETS ((region), (cust), ())",
+         }) {
+        ExpectMatch(con, sql, /*ordered=*/false, {}, /*pre_aggregate=*/true);
+        ExpectMatch(con, sql, /*ordered=*/false, {}, /*pre_aggregate=*/false);
+        ExpectMatch(con, sql, /*ordered=*/false, {}, /*pre_aggregate=*/true, 4, 2);
+    }
+}
+
+TEST_CASE("e2e: window functions") {
+    duckdb::DuckDB db(nullptr);
+    auto con = MakeDb(db);
+    for (const char *sql : {
+             "SELECT o_id, region, sum(amount) OVER (PARTITION BY region) FROM orders",
+             "SELECT o_id, avg(amount) OVER (PARTITION BY cust), count(*) OVER () FROM orders",
+             "SELECT o_id, rank() OVER (PARTITION BY region ORDER BY amount DESC), "
+             "dense_rank() OVER (ORDER BY cust), row_number() OVER (PARTITION BY cust ORDER BY o_id) FROM orders",
+             "SELECT o_id, sum(amount) OVER (PARTITION BY region ORDER BY o_id "
+             "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM orders",
+             "SELECT o_id, max(amount) OVER (ORDER BY cust) FROM orders", // RANGE frame: peers included
+             "SELECT region, sum(amount), rank() OVER (ORDER BY sum(amount) DESC) FROM orders GROUP BY region",
+         }) {
+        ExpectMatch(con, sql, /*ordered=*/false);
+        ExpectMatch(con, sql, /*ordered=*/false, {}, /*pre_aggregate=*/true, 4, 2);
+    }
+}
+
+TEST_CASE("e2e: string concatenation") {
+    duckdb::DuckDB db(nullptr);
+    auto con = MakeDb(db);
+    ExpectMatch(con, "SELECT concat('r:', region, NULL), region || '-' || o_id::VARCHAR FROM orders", false);
+}
+
+TEST_CASE("e2e: global aggregate over an empty intermediate result") {
+    duckdb::DuckDB db(nullptr);
+    auto con = MakeDb(db);
+    ExpectMatch(con, "SELECT count(*), sum(amount) FROM orders WHERE amount > 1000", false);
+    ExpectMatch(con, "SELECT count(*) FROM orders o, customers c WHERE o.cust = c.c_id AND c.tier > 10", false,
+                {}, true, 4, 2);
+}
+
+TEST_CASE("e2e: stages that must run on an empty input (optional bindings)") {
+    duckdb::DuckDB db(nullptr);
+    duckdb::Connection con(db);
+    con.Query("CREATE TABLE p AS SELECT i % 50 AS k, i AS v FROM range(3000) t(i)");
+    con.Query("CREATE TABLE e (k BIGINT, v BIGINT)");
+    for (const char *sql : {
+             "SELECT count(*), sum(v) FROM e",
+             "SELECT count(*) FROM p WHERE v < 0",
+             "SELECT p.k, p.v, e.v FROM p LEFT JOIN e ON p.k = e.k",
+             "SELECT p.k, e.v FROM e RIGHT JOIN p ON p.k = e.k",
+             "SELECT p.k, e.v FROM p FULL OUTER JOIN e ON p.k = e.k",
+             "SELECT p.v FROM p WHERE NOT EXISTS (SELECT 1 FROM e WHERE e.k = p.k)",
+             "SELECT p.v FROM p WHERE p.k NOT IN (SELECT k FROM e)",
+             "SELECT p.k, (SELECT count(*) FROM e WHERE e.k = p.k) FROM p",
+             "SELECT p.k, e.v FROM p JOIN e ON p.k = e.k",                // nothing to run
+             "SELECT count(*) FROM p JOIN e ON p.k = e.k",                 // ...but the count must
+         }) {
+        for (uint32_t splits : {1u, 4u}) {
+            ExpectMatch(con, sql, /*ordered=*/false, {}, /*pre_aggregate=*/true, splits,
+                        /*target_rows_per_split=*/1 << 9);
+        }
+    }
+
+    // Only the inputs a stage can run without are bound `optional`.
+    auto opts = [&con](const std::string &sql) {
+        auto plan = BuildPhysicalPlan(con, sql).unwrap();
+        auto comp = dandelion::BuildDandelionComposition(con, *plan, "q", ConverterConfig{}).unwrap();
+        size_t n = 0;
+        for (size_t pos = comp.dsl.find("optional"); pos != std::string::npos;
+             pos = comp.dsl.find("optional", pos + 1)) {
+            n++;
+        }
+        return n;
+    };
+    CHECK(opts("SELECT p.k, e.v FROM p JOIN e ON p.k = e.k") == 0);
+    CHECK(opts("SELECT count(*), sum(v) FROM e") == 2); // partial + final aggregate
+    CHECK(opts("SELECT p.k, e.v FROM p LEFT JOIN e ON p.k = e.k") == 1);
+}
+
+TEST_CASE("DetectFileSources: a FROM list continues after a JOIN ... ON (...)") {
+    duckdb::DuckDB db(nullptr);
+    duckdb::Connection con(db);
+    auto count = [](const std::string &s, const std::string &needle) {
+        size_t n = 0;
+        for (size_t pos = s.find(needle); pos != std::string::npos; pos = s.find(needle, pos + 1)) {
+            n++;
+        }
+        return n;
+    };
+    const std::string sql = "SELECT a, b FROM 'http://h/a.parquet' AS x "
+                            "LEFT OUTER JOIN 'http://h/b.parquet' AS y ON (x.k = y.k AND x.j = y.j), "
+                            "'http://h/c.parquet' AS z "
+                            "WHERE x.a IN (SELECT a FROM 'http://h/d.parquet' d, 'http://h/e.parquet' e) "
+                            "AND z.b = 'http://h/not_a_source.parquet'";
+    auto rewritten = DetectFileSources(con, sql).unwrap();
+    CHECK(count(rewritten, "plume_remote(") == 5);
+    CHECK(count(rewritten, "'http://h/not_a_source.parquet'") == 1);
+    CHECK(count(rewritten, "plume_remote('http://h/not_a_source.parquet')") == 0);
+}

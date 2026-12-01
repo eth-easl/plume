@@ -46,10 +46,15 @@ SharedOpNode AddShuffle(SharedOpNode n, std::vector<uint32_t> key_columns, uint3
         prev_splitter->sources[0] = n;
         n->num_splits = 0;
         for (auto &c : n->consumers) {
-            if (c->sources[0] == n) {
-                c->sources[0] = prev_splitter;
-            } else {
-                c->sources[1] = prev_splitter;
+            for (auto &src : c->sources) {
+                if (src == n) {
+                    src = prev_splitter;
+                }
+            }
+            for (auto &in : c->union_inputs) {
+                if (in == n) {
+                    in = prev_splitter;
+                }
             }
         }
         prev_splitter->consumers = std::move(n->consumers);
@@ -68,6 +73,9 @@ SharedOpNode AddShuffle(SharedOpNode n, std::vector<uint32_t> key_columns, uint3
 SharedOpNode FindEquivalentConsumer(const SharedOpNode &src,
         const exec::OperatorTemplate &templ, const Schema &output_schema) {
     for (auto &c : src->consumers) {
+        if (c->IsUnion()) {
+            continue; // its identity projection doesn't stand for an equivalent single-input node
+        }
         if (c->templ) {
             if (c->templ->Equals(templ) && c->output_schema.Equals(output_schema)) {
                 return c;
@@ -252,6 +260,40 @@ PlanBuilder::SharedOpNode PlanBuilder::Shuffle(PlanBuilder::SharedOpNode src,
     return n;
 }
 
+PlanBuilder::SharedOpNode PlanBuilder::Union(const std::vector<SharedOpNode> &inputs, Schema output_schema,
+        const std::vector<uint32_t> &key_columns, uint32_t num_splits) {
+    auto n = std::make_shared<PlanBuilder::OperatorNode>();
+    n->output_schema = output_schema;
+    auto identity = std::make_shared<exec::ProjectionTemplate>();
+    for (uint32_t i = 0; i < output_schema.columns.size(); i++) {
+        identity->projections.push_back(expr::ExprNode::Reference(i, output_schema.columns[i].type));
+    }
+    n->templ = std::move(identity);
+    std::unordered_set<const OperatorNode *> seen;
+    for (SharedOpNode in : inputs) {
+        if (!seen.insert(in.get()).second) {
+            // The same input twice (e.g. UNION ALL of a subplan with itself): a set can't be bound
+            // twice, so the repeat is copied by a stage of its own.
+            auto copy = std::make_shared<PlanBuilder::OperatorNode>();
+            copy->output_schema = in->output_schema;
+            auto copy_templ = std::make_shared<exec::ProjectionTemplate>();
+            for (uint32_t i = 0; i < in->output_schema.columns.size(); i++) {
+                copy_templ->projections.push_back(expr::ExprNode::Reference(i, in->output_schema.columns[i].type));
+            }
+            copy->templ = std::move(copy_templ);
+            SharedOpNode copy_src = AddShuffle(in, {}, 1);
+            copy_src->consumers.push_back(copy);
+            copy->sources[0] = std::move(copy_src);
+            in = std::move(copy);
+        }
+        SharedOpNode splitter = AddShuffle(in, key_columns, num_splits);
+        splitter->consumers.push_back(n);
+        n->union_inputs.push_back(std::move(splitter));
+    }
+    n->sources[0] = n->union_inputs[0];
+    return n;
+}
+
 PlanBuilder::SharedOpNode PlanBuilder::Join(PlanBuilder::SharedOpNode probe_side_op,
         PlanBuilder::SharedOpNode build_side_op, std::shared_ptr<exec::OperatorTemplate> templ,
         Schema output_schema, std::vector<uint32_t> probe_key_columns,
@@ -307,6 +349,10 @@ std::optional<PlanBuilder::ColumnSource> PlanBuilder::TraceColumnStep(const Oper
             return ColumnSource{0, col_idx}; // a splitter: passthrough, same columns
         }
         return std::nullopt;
+    }
+
+    if (node.IsUnion()) {
+        return std::nullopt; // a column comes from several inputs
     }
 
     // passthrough operators (filters, sort)
@@ -446,6 +492,11 @@ void PlanBuilder::CollapseEarlyAggregates(const SharedOpNode &root) {
                     stack.emplace_back(src, false);
                 }
             }
+            for (const auto &src : node->union_inputs) {
+                if (!visited.count(src.get())) {
+                    stack.emplace_back(src, false);
+                }
+            }
             continue;
         }
         if (!node->early_agg) {
@@ -540,18 +591,37 @@ size_t PlanBuilder::MaterializeNode(SharedOpNode node) {
         return node->stage_idx;
     }
 
-    size_t left_id = MaterializeNode(node->sources[0]);
-    size_t right_id = kUnmaterialized;
-    if (node->sources[1]) {
-        right_id = MaterializeNode(node->sources[1]);
-    }
-
     auto make_split = [](std::vector<uint32_t> keys, uint32_t num_splits) {
         if (num_splits <= 1) {
             return exec::OutputSplit{};
         }
         return exec::OutputSplit{std::move(keys), num_splits};
     };
+
+    if (node->IsUnion()) {
+        std::vector<size_t> input_ids;
+        for (const auto &in : node->union_inputs) {
+            size_t id = MaterializeNode(in);
+            plan_->stages[id]->pipeline.output_split = make_split(in->key_columns, in->num_splits);
+            input_ids.push_back(id);
+        }
+        size_t cur_id = NewStage(node->output_schema);
+        Stage *cur = plan_->stages[cur_id].get();
+        cur->type = StageType::UNION;
+        cur->input_stages = std::move(input_ids);
+        cur->output_schema = node->output_schema;
+        cur->pipeline.operators.push_back(node->templ);
+        node->stage_idx = cur_id;
+        node->materialized = true;
+        EmitDynamicFilterTaps(*node, cur_id);
+        return cur_id;
+    }
+
+    size_t left_id = MaterializeNode(node->sources[0]);
+    size_t right_id = kUnmaterialized;
+    if (node->sources[1]) {
+        right_id = MaterializeNode(node->sources[1]);
+    }
 
     size_t cur_id;
     if (node->sources[0]->num_splits > 0) {
@@ -564,6 +634,19 @@ size_t PlanBuilder::MaterializeNode(SharedOpNode node) {
         cur->output_schema = node->output_schema;
     } else {
         cur_id = left_id;
+        if (!node->templ && node->num_splits > 0) {
+            // A splitter fused into its producer's stage. If another splitter with a different split
+            // already owns that stage's output, this one re-splits the output in a stage of its own.
+            auto [owner, inserted] = split_owner_.try_emplace(cur_id, node.get());
+            if (!inserted && owner->second != node.get() &&
+                !owner->second->IsSameSplit(node->key_columns, node->num_splits)) {
+                Schema out = plan_->stages[left_id]->output_schema;
+                cur_id = NewStage(out);
+                Stage *cur = plan_->stages[cur_id].get();
+                cur->input_stages.push_back(left_id);
+                split_owner_[cur_id] = node.get();
+            }
+        }
         plan_->stages[cur_id]->output_schema = node->output_schema;
     }
 

@@ -69,7 +69,9 @@ Result<CompiledComposition> CompileQuery(duckdb::Connection &con, SourceCatalog 
     }
     TRYV(resolver.Execute());
     
-    TRY(out.composition, dandelion::BuildDandelionComposition(con, *out.plan, name, config));
+    TRY(auto composition,
+        TryCatch([&] { return dandelion::BuildDandelionComposition(con, *out.plan, name, config); }));
+    TRY(out.composition, std::move(composition));
     return out;
 }
 

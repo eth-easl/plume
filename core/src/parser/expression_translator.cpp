@@ -64,6 +64,27 @@ static Result<expr::ExprNode> TranslateFunction(const duckdb::BoundFunctionExpre
     }
     default: {
         TRY(auto children, TranslateChildren(fn.GetChildren()));
+        const std::string name = fn.Function().GetName().GetIdentifierName();
+        const auto &resolved = fn.Function().GetArguments();
+        const bool decimal_arithmetic = fn.GetReturnType().id() == duckdb::LogicalTypeId::DECIMAL &&
+                                        (name == "+" || name == "-" || name == "*" || name == "/" || name == "%");
+        for (size_t i = 0; i < children.size() && i < resolved.size(); i++) {
+            duckdb::LogicalType arg = resolved[i];
+            if (arg.id() == duckdb::LogicalTypeId::ANY || arg.id() == duckdb::LogicalTypeId::INVALID ||
+                arg.IsNested() || arg.id() == duckdb::LogicalTypeId::VARCHAR) {
+                continue;
+            }
+            uint8_t width, scale;
+            if (decimal_arithmetic && arg.IsIntegral() && arg.GetDecimalProperties(width, scale)) {
+                // an integer operand of the decimal kernel is a DECIMAL(width, 0) of the same physical type
+                arg = duckdb::LogicalType::DECIMAL(width, 0);
+            }
+            if (ToLogicalType(children[i].return_type) == arg) {
+                continue;
+            }
+            TRY(auto want, TryCatch([&] { return FromLogicalType(arg); }));
+            children[i] = expr::ExprNode::Cast(std::move(children[i]), want, /*try_cast=*/false);
+        }
         return expr::ExprNode::Function(fn.Function().GetName().GetIdentifierName(),
                                         FromLogicalType(fn.GetReturnType()), std::move(children));
     }

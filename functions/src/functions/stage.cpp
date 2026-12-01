@@ -38,7 +38,8 @@ Result<void> RunStage() {
         TRYV(executor.Build(desc, util::MakeSink(desc.output_config, abi::AddOutput)));
     }
 
-    TRY(auto inputs, abi::GetInputSet(SET_IDX_IN_DATA_CHUNKS));
+    // Data inputs may be bound `optional` and then arrive empty.
+    auto inputs = abi::GetOptionalInputSet(SET_IDX_IN_DATA_CHUNKS).value_or(std::vector<abi::InputItem>{});
     std::vector<memory::InputBlock> in_blocks;
     in_blocks.reserve(inputs.size());
     for (auto &b : inputs) {
@@ -47,7 +48,7 @@ Result<void> RunStage() {
 
     std::vector<abi::InputItem> right;
     if (executor.HasJoin()) {
-        TRY(right, abi::GetInputSet(SET_IDX_IN_DATA_CHUNKS_RIGHT));
+        right = abi::GetOptionalInputSet(SET_IDX_IN_DATA_CHUNKS_RIGHT).value_or(std::vector<abi::InputItem>{});
         std::vector<memory::InputBlock> right_blocks;
         right_blocks.reserve(right.size());
         for (auto &b : right) {

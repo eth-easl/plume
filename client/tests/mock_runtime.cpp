@@ -124,6 +124,16 @@ BlockSet PartitionOf(const PartitionedBlocks &parts, uint32_t p) {
     return it == parts.end() ? BlockSet{} : it->second;
 }
 
+// Whether a producer emitted no item at all.
+bool IsEmpty(const PartitionedBlocks &parts) {
+    for (const auto &[p, blocks] : parts) {
+        if (!blocks.empty()) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 BlockSet MockRuntime::MaterializeTable(const LeafStage &stage) {
@@ -305,7 +315,37 @@ PartitionedBlocks MockRuntime::RunBlockStage(const Stage &stage) {
         const auto &leaf = static_cast<const LeafStage &>(stage);
         auto it = provided_table_blocks_.find(stage.idx);
         BlockSet table = (it != provided_table_blocks_.end()) ? it->second : MaterializeTable(leaf);
+        if (table.empty() && !stage.RunsOnEmptyInput(0)) {
+            return out; // like Dandelion: no item in a non-optional input -> no invocation
+        }
         MergeInto(out, InvokeBlockStage(stage, table, {}));
+        return out;
+    }
+
+    if (stage.IsUnion()) {
+        // `keyed {in_0, in_1, ...}`: one invocation per partition over every input's blocks.
+        const uint32_t parts = ProducerPartitions(stage.input_stages.at(0));
+        bool all_empty = true;
+        for (size_t src : stage.input_stages) {
+            all_empty = all_empty && IsEmpty(stage_outputs_.at(src));
+        }
+        if (all_empty) {
+            if (stage.RunsOnEmptyInput(0)) {
+                MergeInto(out, InvokeBlockStage(stage, {}, {}));
+            }
+            return out;
+        }
+        for (uint32_t p = 0; p < parts; p++) {
+            BlockSet in;
+            for (size_t src : stage.input_stages) {
+                BlockSet part = PartitionOf(stage_outputs_.at(src), p);
+                in.insert(in.end(), part.begin(), part.end());
+            }
+            if (in.empty()) {
+                continue;
+            }
+            MergeInto(out, InvokeBlockStage(stage, in, {}));
+        }
         return out;
     }
 
@@ -316,12 +356,21 @@ PartitionedBlocks MockRuntime::RunBlockStage(const Stage &stage) {
     const bool right_broadcast =
         stage.LeadsWithJoin() && ProducerPartitions(stage.input_stages.at(1)) <= 1;
 
+    // Like Dandelion: an input without any item stops the stage unless it is bound `optional`
+    // (Stage::RunsOnEmptyInput); with every input empty an optional stage runs once.
+    const bool left_empty = IsEmpty(lprod);
+    const bool right_empty = rprod && IsEmpty(*rprod);
+    if ((left_empty && !stage.RunsOnEmptyInput(0)) || (right_empty && !stage.RunsOnEmptyInput(1))) {
+        return out;
+    }
+    if (left_empty && (!rprod || right_empty)) {
+        MergeInto(out, InvokeBlockStage(stage, {}, {}));
+        return out;
+    }
     for (uint32_t p = 0; p < parts; p++) {
         BlockSet left = PartitionOf(lprod, p);
         BlockSet right = rprod ? PartitionOf(*rprod, right_broadcast ? 0 : p) : BlockSet{};
-        // Skip empty partitions only when fanned out: a single-partition stage must
-        // still invoke once so a global aggregate over empty input emits its row.
-        if (parts > 1 && left.empty() && right.empty()) {
+        if (left.empty() && right.empty()) {
             continue;
         }
         MergeInto(out, InvokeBlockStage(stage, left, right));

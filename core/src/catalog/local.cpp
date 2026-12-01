@@ -7,7 +7,6 @@
 #include "plume/memory/allocator.hpp"
 
 #include "duckdb/main/connection.hpp"
-#include "duckdb/parser/keyword_helper.hpp"
 
 #include <algorithm>
 #include <cstdint>
