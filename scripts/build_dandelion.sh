@@ -33,7 +33,7 @@ pushd $build_dir
 
 # configure dandelion sdk compiler
 if [ -z "$dsdk_compiler_path" ]; then
-  "$DIR"/setup_dsdk.sh -i _dsdk -p "${platform}" -v experimental
+  "$DIR"/setup_dsdk.sh -i _dsdk -p "${platform}"
   dsdk_compiler_path=$(pwd)/_dsdk
 else
   msg "Using manually specified compiler under '${dsdk_compiler_path}'"
