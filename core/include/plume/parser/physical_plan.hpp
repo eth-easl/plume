@@ -15,6 +15,7 @@ enum class StageType {
     COMMON,
     JOIN,
     LEAF,
+    UNION, // concatenates the outputs of all its input stages
 };
 
 // A dynamic filter a stage consumes.
@@ -56,9 +57,11 @@ struct Stage {
     std::string ToString() const;
     const bool LeadsWithJoin() const { return type == StageType::JOIN; }
     const bool IsLeaf() const { return type == StageType::LEAF; }
+    bool IsUnion() const { return type == StageType::UNION; }
     bool ProducesDynFilter() const { return !dynamic_filter_outputs.empty(); }
     bool ConsumesDynFilter() const { return !dynamic_filter_inputs.empty(); }
     bool PrunesByDynFilter() const;
+    bool RunsOnEmptyInput(size_t input) const;
     // The distinct stages producing the consumed dynamic filters in ascending order.
     std::vector<uint32_t> DynFilterSourceStages(bool prune_only = false) const;
 };

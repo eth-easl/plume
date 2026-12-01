@@ -3,6 +3,7 @@
 #include "plume/execution/operator.hpp"
 #include "plume/execution/operators/aggregate.hpp"
 #include "plume/execution/operators/dynamic_filter.hpp"
+#include "plume/execution/operators/expand.hpp"
 #include "plume/execution/operators/filter.hpp"
 #include "plume/execution/operators/join.hpp"
 #include "plume/execution/operators/limit.hpp"
@@ -10,6 +11,7 @@
 #include "plume/execution/operators/projection.hpp"
 #include "plume/execution/operators/sort.hpp"
 #include "plume/execution/operators/top_n.hpp"
+#include "plume/execution/operators/window.hpp"
 #include "plume/memory/adapter.hpp"
 
 #include "duckdb/common/exception.hpp"
@@ -107,6 +109,18 @@ Result<void> Executor::Build(const PipelineTemplate &pipeline, std::unique_ptr<S
             auto dynamic_filter_templ = std::dynamic_pointer_cast<DynamicFilterBuildTemplate>(op_templ);
             TRY(op, BuildDynamicFilterBuildTemplate(dynamic_filter_templ, cur_types));
             // schema unchanged
+            break;
+        }
+        case OpType::WINDOW: {
+            auto window_templ = std::dynamic_pointer_cast<WindowTemplate>(op_templ);
+            TRY(op, BuildWindowTemplate(window_templ, cur_types, alloc_));
+            cur_schema = WindowSchema(*window_templ, cur_schema);
+            break;
+        }
+        case OpType::EXPAND: {
+            auto expand_templ = std::dynamic_pointer_cast<ExpandTemplate>(op_templ);
+            TRY(op, BuildExpandTemplate(expand_templ, alloc_));
+            cur_schema = ExpandSchema(*expand_templ, cur_schema);
             break;
         }
         default:

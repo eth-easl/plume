@@ -45,6 +45,8 @@ public:
         
         // The source nodes.
         std::array<std::shared_ptr<OperatorNode>, 2> sources = { nullptr, nullptr };
+        // A UNION ALL node's inputs (all splitters, `sources[0]` is the first one); empty otherwise.
+        std::vector<std::shared_ptr<OperatorNode>> union_inputs = {};
         
         // The key columns to split the stage output over.
         std::vector<uint32_t> key_columns = {};
@@ -66,7 +68,8 @@ public:
         std::shared_ptr<EarlyAggregate> early_agg = nullptr;
 
         bool CanSplit() { return consumers.size() == 0 && num_splits == 0; }
-        bool IsSameSplit(const std::vector<uint32_t> &other_key_cols, uint32_t other_num_splits) {
+        bool IsUnion() const { return !union_inputs.empty(); }
+        bool IsSameSplit(const std::vector<uint32_t> &other_key_cols, uint32_t other_num_splits) const {
             if (num_splits != other_num_splits) return false;
             if (key_columns.size() != other_key_cols.size()) return false;
             for (size_t i = 0; i < key_columns.size(); i++) {
@@ -117,6 +120,8 @@ public:
         std::shared_ptr<exec::OperatorTemplate> templ, Schema output_schema,
         std::vector<uint32_t> probe_key_columns, std::vector<uint32_t> build_key_columns,
         uint32_t probe_num_splits, uint32_t build_num_splits);
+    SharedOpNode Union(const std::vector<SharedOpNode> &inputs, Schema output_schema,
+        const std::vector<uint32_t> &key_columns, uint32_t num_splits);
 
     Stage *StageAt(size_t idx);
     LeafStage *LeafStageAt(size_t idx);
@@ -176,6 +181,8 @@ private:
 
     std::vector<DynamicFilterEdge> dynamic_filters_;
     std::vector<DynamicFilterTap> dynamic_filter_taps_;
+
+    std::unordered_map<size_t, const OperatorNode *> split_owner_;
 };
 
 } // namespace plume::parser

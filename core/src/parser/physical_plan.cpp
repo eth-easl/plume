@@ -2,11 +2,13 @@
 
 #include "plume/execution/operators/aggregate.hpp"
 #include "plume/execution/operators/dynamic_filter.hpp"
+#include "plume/execution/operators/expand.hpp"
 #include "plume/execution/operators/filter.hpp"
 #include "plume/execution/operators/join.hpp"
 #include "plume/execution/operators/limit.hpp"
 #include "plume/execution/operators/projection.hpp"
 #include "plume/execution/operators/sort.hpp"
+#include "plume/execution/operators/window.hpp"
 
 #include <algorithm>
 #include <sstream>
@@ -253,6 +255,32 @@ static void PrintOperators(std::ostream &out, const exec::PipelineTemplate &pipe
                 << ", max_values: " << d->max_values << ", bloom_bits: " << d->bloom_bits << " }";
             break;
         }
+        case exec::OpType::WINDOW: {
+            const auto *w = static_cast<const exec::WindowTemplate*>(op.get());
+            out << "WINDOW {";
+            for (const auto &f : w->functions) {
+                static const char *kinds[] = {"", "row_number", "rank", "dense_rank"};
+                out << " " << (f.kind == exec::WindowFunctionKind::AGGREGATE ? f.func_name : kinds[static_cast<int>(f.kind)])
+                    << "(" << FormatExprList(f.arguments, s) << ") over (partition by [" << FormatExprList(f.partitions, s)
+                    << "] order by [";
+                for (size_t k = 0; k < f.orders.size(); k++) {
+                    out << (k ? ", " : "") << FormatExpr(f.orders[k].expr, s)
+                        << (f.orders[k].order == exec::SortOrder::ASCENDING ? " ASC" : " DESC");
+                }
+                out << "] frame " << static_cast<int>(f.frame) << ")";
+            }
+            out << " }";
+            break;
+        }
+        case exec::OpType::EXPAND: {
+            const auto *e = static_cast<const exec::ExpandTemplate*>(op.get());
+            out << "EXPAND {";
+            for (const auto &list : e->projections) {
+                out << " [ " << FormatExprList(list, s) << " ]";
+            }
+            out << " }";
+            break;
+        }
         default:
             out << "OP(" << static_cast<int>(op->type) << ")";
         }
@@ -274,6 +302,16 @@ static void PrintOperators(std::ostream &out, const exec::PipelineTemplate &pipe
         case exec::OpType::AGGREGATE: {
             const auto *a = static_cast<const exec::AggregateTemplate*>(op.get());
             current = exec::AggregateSchema(*a, current);
+            break;
+        }
+        case exec::OpType::EXPAND: {
+            const auto *e = static_cast<const exec::ExpandTemplate*>(op.get());
+            current = exec::ExpandSchema(*e, current);
+            break;
+        }
+        case exec::OpType::WINDOW: {
+            const auto *w = static_cast<const exec::WindowTemplate*>(op.get());
+            current = exec::WindowSchema(*w, current);
             break;
         }
         default:
@@ -303,6 +341,7 @@ static void PrintStageTree(std::ostream &out, const PhysicalPlan &plan, size_t i
         << "]";
     if (!label.empty()) out << " " << label;
     if (stage.LeadsWithJoin()) out << "  (join)";
+    if (stage.IsUnion()) out << "  (union)";
     out << std::endl;
 
     const std::string child_ident = indent + (is_last || indent.empty() ? "   " : "│  ");
@@ -387,6 +426,32 @@ bool Stage::PrunesByDynFilter() const {
                        [](const DynamicFilterInput &in) { return in.prune; });
 }
 
+bool Stage::RunsOnEmptyInput(size_t input) const {
+    for (const auto &op : pipeline.operators) {
+        if (op->type == exec::OpType::AGGREGATE &&
+            static_cast<const exec::AggregateTemplate &>(*op).group_keys.empty()) {
+            return true;
+        }
+    }
+    if (!LeadsWithJoin()) {
+        return false;
+    }
+    switch (static_cast<const exec::JoinTemplate &>(*pipeline.operators[0]).kind) {
+    case exec::JoinKind::OUTER:
+        return true;
+    case exec::JoinKind::LEFT:
+    case exec::JoinKind::ANTI:
+    case exec::JoinKind::SINGLE:
+    case exec::JoinKind::MARK:
+        return input == 1; // every probe row survives an empty build side
+    case exec::JoinKind::RIGHT:
+    case exec::JoinKind::RIGHT_ANTI:
+        return input == 0; // every build row survives an empty probe side
+    default:
+        return false;
+    }
+}
+
 std::vector<uint32_t> Stage::DynFilterSourceStages(bool prune_only) const {
     std::vector<uint32_t> out;
     for (const auto &in : dynamic_filter_inputs) {
@@ -405,6 +470,7 @@ std::string Stage::ToString() const {
         << (IsLeaf() ? DataSourceTypeName(static_cast<const LeafStage &>(*this).data_source->type) : "STAGE")
         << "]";
     if (LeadsWithJoin()) out << "  (join)";
+    if (IsUnion()) out << "  (union)";
     out << std::endl;
 
     const std::string body = "   ";

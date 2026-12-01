@@ -14,6 +14,7 @@ set(PLUME_CORE_ENGINE_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/src/execution/bloom_filter.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/execution/operators/aggregate.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/execution/operators/dynamic_filter.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/execution/operators/expand.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/execution/operators/filter.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/execution/operators/join.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/execution/operators/limit.cpp
@@ -21,6 +22,7 @@ set(PLUME_CORE_ENGINE_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/src/execution/operators/projection.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/execution/operators/sort.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/execution/operators/top_n.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/execution/operators/window.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/execution/executor.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/execution/group_table.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/execution/operator.cpp

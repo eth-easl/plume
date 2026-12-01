@@ -28,6 +28,9 @@ void CollectLeaves(const SharedOpNode &node, std::unordered_set<const PlanBuilde
     for (const auto &src : node->sources) {
         CollectLeaves(src, visited, leaves);
     }
+    for (const auto &src : node->union_inputs) {
+        CollectLeaves(src, visited, leaves);
+    }
 }
 
 } // namespace
@@ -85,7 +88,7 @@ RelationSet RelationSet::Discover(PlanBuilder &builder, const SharedOpNode &root
                 }
             }
         }
-        if (consumers.size() == 1 && !consumers[0]->sources[1]) {
+        if (consumers.size() == 1 && !consumers[0]->sources[1] && !consumers[0]->IsUnion()) {
             chain.push_back(consumers[0]);
             self(self, leaf, stage, std::move(chain), forked);
             return;
@@ -93,7 +96,7 @@ RelationSet RelationSet::Discover(PlanBuilder &builder, const SharedOpNode &root
         add(leaf, stage, chain, forked);
         if (consumers.size() > 1) {
             for (const auto &c : consumers) {
-                if (!c->sources[1]) {
+                if (!c->sources[1] && !c->IsUnion()) {
                     auto branch = chain;
                     branch.push_back(c);
                     self(self, leaf, stage, std::move(branch), /*forked=*/true);

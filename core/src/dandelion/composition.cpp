@@ -64,6 +64,12 @@ bool MayRunParallel(const PhysicalPlan &plan, const parser::Stage &stage, const 
     return false;
 }
 
+// Dandelion only invokes a function when every non-optional input holds an item. If a stage must
+// run even if an input is empty then than input must be set as `optional`.
+const char *OptionalIf(const parser::Stage &stage, size_t input) {
+    return stage.RunsOnEmptyInput(input) ? "optional " : "";
+}
+
 std::string DynFilterBinding(const std::vector<uint32_t> &stages, const std::vector<bool> &combined) {
     auto var = [&combined](uint32_t stage) {
         return combined[stage] ? CombinedDynFilterVar(static_cast<int>(stage)) : DynFilterVar(static_cast<int>(stage));
@@ -154,8 +160,8 @@ Result<DandelionComposition> BuildDandelionComposition(duckdb::Connection &con,
                 TRY(auto materialized, MaterializeTable(con, *table_source, projection, filter));
                 add_input(std::move(materialized), data_var);
 
-                fappls << "  plume_stage (template = all " << st_var << ", inData = keyed "
-                       << data_var << ") => (" << OutVar(stage->idx) << " = outData"
+                fappls << "  plume_stage (template = all " << st_var << ", inData = "
+                       << OptionalIf(*stage, 0) << "keyed " << data_var << ") => (" << OutVar(stage->idx) << " = outData"
                        << dyn_filter_output(*stage) << ");\n";
                 break;
             }
@@ -235,14 +241,26 @@ Result<DandelionComposition> BuildDandelionComposition(duckdb::Connection &con,
                 return Error("Non leaf stage has no input stages.", ErrorKind::RuntimeError);
             }
 
+            if (stage->IsUnion()) {
+                // Every input is split the same way, so the union runs once per partition key.
+                bool parallel = plan.stages[stage->input_stages[0]]->pipeline.output_split.partitions > 1;
+                fappls << "  plume_stage (template = all " << st_var << ", inData = " << OptionalIf(*stage, 0)
+                       << (parallel ? "keyed" : "all") << " {";
+                for (size_t i = 0; i < stage->input_stages.size(); i++) {
+                    fappls << (i ? ", " : "") << OutVar(static_cast<int>(stage->input_stages[i]));
+                }
+                fappls << "}) => (" << OutVar(stage->idx) << " = outData" << dyn_filter_output(*stage) << ");\n";
+                continue;
+            }
+
             bool in_parallel = plan.stages[stage->input_stages[0]]->pipeline.output_split.partitions > 1;
-            fappls << "  plume_stage (template = all " << st_var << ", inData = "
+            fappls << "  plume_stage (template = all " << st_var << ", inData = " << OptionalIf(*stage, 0)
                    << (in_parallel ? "keyed" : "all") << " " << OutVar(stage->input_stages[0]);
             
             bool in2_parallel = false;
             if (stage->LeadsWithJoin()) {
                 in2_parallel = plan.stages[stage->input_stages[1]]->pipeline.output_split.partitions > 1;
-                fappls << ", inData2 = " << (in2_parallel ? "keyed" : "all") << " "
+                fappls << ", inData2 = " << OptionalIf(*stage, 1) << (in2_parallel ? "keyed" : "all") << " "
                        << OutVar(stage->input_stages[1]);
             }
     

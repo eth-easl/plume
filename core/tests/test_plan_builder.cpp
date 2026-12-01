@@ -455,3 +455,41 @@ TEST_CASE("plan_builder: CollapseEarlyAggregates keeps an unpartitioned input tw
     CHECK(CountAggregates(*plan) == 2);
     CHECK(plan->stages.size() == 2);
 }
+
+TEST_CASE("plan_builder: a node split two different ways feeds each consumer its own split") {
+    auto src = std::make_shared<FakeRemoteSource>();
+    PlanBuilder builder(/*optimize_remote_fetching=*/false);
+    auto leaf = builder.Scan(src, TestSchema(), nullptr, nullptr);
+    auto shared = builder.After(leaf, EqFilter(1), TestSchema());
+    // two consumers wanting the shared node split by column 0 into 4 and 2 partitions
+    auto c4 = builder.Shuffle(shared, EqFilter(2), TestSchema(), {0}, 4);
+    auto c2 = builder.Shuffle(shared, EqFilter(3), TestSchema(), {0}, 2);
+    auto root = builder.Union({c4, c2}, TestSchema(), {}, 1);
+    auto plan = builder.Export(root);
+
+    // every stage's input partition count matches what its consumer expects
+    int checked = 0;
+    for (auto &s : plan->stages) {
+        for (size_t in : s->input_stages) {
+            const auto &split = plan->stages[in]->pipeline.output_split;
+            if (s->pipeline.operators.empty() || s->IsUnion()) {
+                continue;
+            }
+            auto *f = dynamic_cast<FilterTemplate *>(s->pipeline.operators[0].get());
+            if (!f) {
+                continue;
+            }
+            const int32_t k = f->filter.children[1].constant.GetValue<int32_t>();
+            if (k == 2) {
+                CHECK(split.partitions == 4);
+                checked++;
+            } else if (k == 3) {
+                CHECK(split.partitions == 2);
+                checked++;
+            }
+        }
+    }
+    CHECK(checked == 2);
+    CHECK(plan->stages[plan->root_idx]->IsUnion());
+    CHECK(plan->stages[plan->root_idx]->input_stages.size() == 2);
+}

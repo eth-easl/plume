@@ -28,6 +28,8 @@ enum class OpType : uint8_t {
     JOIN = 6,
     TOP_N = 7, // fused ORDER BY + LIMIT
     DYNAMIC_FILTER_BUILD = 8,
+    EXPAND = 9, // one output row per projection list per input row (grouping sets)
+    WINDOW = 10,
 };
 
 // Parent class, inherited by all specific operator templates.
