@@ -7,8 +7,8 @@
 #include "plume/common/result.hpp"
 #include "plume/dandelion/api.hpp"
 #include "plume/execution/operators/join.hpp"
-#include "plume/parser/converter.hpp"
-#include "plume/parser/physical_plan.hpp"
+#include "plume/plan/config.hpp"
+#include "plume/plan/physical_plan.hpp"
 
 #include <memory>
 #include <sstream>
@@ -29,9 +29,10 @@ using catalog::LocalTableDataSource;
 using catalog::MaterializeTable;
 using catalog::RemoteCSVDataSource;
 using catalog::RemoteParquetDataSource;
-using parser::ConverterConfig;
-using parser::LeafStage;
-using parser::PhysicalPlan;
+using plan::LeafStage;
+using plan::PhysicalPlan;
+using plan::PlannerConfig;
+using plan::Stage;
 
 namespace {
 
@@ -43,7 +44,7 @@ std::string OutVar(int stage) { return "out_" + std::to_string(stage); }
 std::string DynFilterVar(int stage) { return "dfltr_" + std::to_string(stage); }
 std::string CombinedDynFilterVar(int stage) { return "dfltrc_" + std::to_string(stage); }
 
-bool MayRunParallel(const PhysicalPlan &plan, const parser::Stage &stage, const ConverterConfig &config) {
+bool MayRunParallel(const PhysicalPlan &plan, const Stage &stage, const PlannerConfig &config) {
     if (stage.IsLeaf()) {
         const auto &leaf = static_cast<const LeafStage &>(stage);
         switch (leaf.data_source->type) {
@@ -66,7 +67,7 @@ bool MayRunParallel(const PhysicalPlan &plan, const parser::Stage &stage, const 
 
 // Dandelion only invokes a function when every non-optional input holds an item. If a stage must
 // run even if an input is empty then than input must be set as `optional`.
-const char *OptionalIf(const parser::Stage &stage, size_t input) {
+const char *OptionalIf(const Stage &stage, size_t input) {
     return stage.RunsOnEmptyInput(input) ? "optional " : "";
 }
 
@@ -117,7 +118,7 @@ struct DeclarationTracker {
 } // namespace
 
 Result<DandelionComposition> BuildDandelionComposition(duckdb::Connection &con, 
-        const PhysicalPlan &plan, const std::string &name, const ConverterConfig &config) {
+        const PhysicalPlan &plan, const std::string &name, const PlannerConfig &config) {
     DandelionComposition comp;
     comp.name = name;
 
@@ -128,7 +129,7 @@ Result<DandelionComposition> BuildDandelionComposition(duckdb::Connection &con,
         comp.in_sets.push_back(set);
         comp_input << in_name << ", ";
     };
-    auto dyn_filter_output = [](const parser::Stage &s) -> std::string {
+    auto dyn_filter_output = [](const Stage &s) -> std::string {
         return s.ProducesDynFilter() ? ", " + DynFilterVar(static_cast<int>(s.idx)) + " = dynFilter" : "";
     };
     std::vector<bool> combined(plan.stages.size(), false);

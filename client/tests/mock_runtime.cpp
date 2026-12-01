@@ -30,9 +30,9 @@ using catalog::BuildParquetStageInputs;
 using catalog::DataSourceType;
 using catalog::RemoteCSVDataSource;
 using catalog::RemoteParquetDataSource;
-using parser::LeafStage;
-using parser::PhysicalPlan;
-using parser::Stage;
+using plan::LeafStage;
+using plan::PhysicalPlan;
+using plan::Stage;
 
 namespace {
 

@@ -24,7 +24,7 @@ struct QueryResponse {
     
 struct CompiledQuery {
     dandelion::DandelionComposition composition;
-    std::shared_ptr<parser::PhysicalPlan> plan;
+    std::shared_ptr<plan::PhysicalPlan> plan;
 
     Result<dandelion::BinaryData> Request();
     std::string ResultToString(const dandelion::BinaryData& data);
@@ -37,7 +37,7 @@ struct ExecutionConfig {
 
 class Client {
 public:
-    explicit Client(parser::ConverterConfig converter_cfg, size_t fetcher_threads = 10);
+    explicit Client(plan::PlannerConfig planner_cfg, size_t fetcher_threads = 10);
 
     Result<CompiledQuery> Resolve(const std::string &sql, const std::string &query_name = "Query");
 
@@ -48,7 +48,7 @@ private:
     duckdb::Connection con_;
     std::shared_ptr<catalog::SourceCatalog> catalog_;
 
-    parser::ConverterConfig converter_cfg_;
+    plan::PlannerConfig planner_cfg_;
     size_t fetcher_threads_;
 };
     

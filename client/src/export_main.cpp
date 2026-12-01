@@ -18,7 +18,7 @@ namespace {
 struct Args {
     std::string sql;
     std::string output_prefix = "."; // where the composition + buffers are written
-    plume::parser::ConverterConfig config;
+    plume::plan::PlannerConfig config;
     size_t fetcher_threads = 10;
     bool print_plan = false; // print the physical plan to stderr
 };

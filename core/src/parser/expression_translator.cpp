@@ -176,6 +176,16 @@ Result<exec::AggregateSpec> TranslateAggregate(const duckdb::BoundAggregateExpre
     return spec;
 }
 
+Result<exec::SortKey> TranslateSortKey(const duckdb::BoundOrderByNode &order) {
+    exec::SortKey key;
+    TRY(key.expr, TranslateExpression(*order.expression));
+    key.order = order.type == duckdb::OrderType::DESCENDING ? exec::SortOrder::DESCENDING
+                                                             : exec::SortOrder::ASCENDING;
+    key.null_order = order.null_order == duckdb::OrderByNullType::NULLS_FIRST ? exec::NullOrder::NULLS_FIRST
+                                                                                : exec::NullOrder::NULLS_LAST;
+    return key;
+}
+
 Result<exec::JoinKind> JoinKindFromType(duckdb::JoinType type) {
     switch (type) {
     case duckdb::JoinType::INNER:

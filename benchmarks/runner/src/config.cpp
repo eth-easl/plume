@@ -81,57 +81,57 @@ Result<BenchmarkConfig> BenchmarkConfig::FromJsonFile(const std::string &path) {
             cfg.checksum_path = ExpandHome(data.at("checksumFile").get<std::string>());
         }
         if (data.contains("preAggregate")) {
-            cfg.converter_config.early_aggregation = data.at("preAggregate").get<bool>();
+            cfg.planner_config.early_aggregation = data.at("preAggregate").get<bool>();
         }
         if (data.contains("projectionPushdown")) {
-            cfg.converter_config.projection_pushdown = data.at("projectionPushdown").get<bool>();
+            cfg.planner_config.projection_pushdown = data.at("projectionPushdown").get<bool>();
         }
         if (data.contains("filterPushdown")) {
-            cfg.converter_config.filter_pushdown = data.at("filterPushdown").get<bool>();
+            cfg.planner_config.filter_pushdown = data.at("filterPushdown").get<bool>();
         }
         if (data.contains("optimizeRemoteFetching")) {
-            cfg.converter_config.optimize_remote_fetching = data.at("optimizeRemoteFetching").get<bool>();
+            cfg.planner_config.optimize_remote_fetching = data.at("optimizeRemoteFetching").get<bool>();
         }
         if (data.contains("maxSplits")) {
-            cfg.converter_config.max_splits = data.at("maxSplits").get<uint32_t>();
+            cfg.planner_config.max_splits = data.at("maxSplits").get<uint32_t>();
         }
         if (data.contains("targetRowsPerSplit")) {
-            cfg.converter_config.target_rows_per_split = data.at("targetRowsPerSplit").get<uint64_t>();
+            cfg.planner_config.target_rows_per_split = data.at("targetRowsPerSplit").get<uint64_t>();
         }
         if (data.contains("maxRegionSize")) {
-            cfg.converter_config.max_region_bytes = data.at("maxRegionSize").get<uint64_t>();
+            cfg.planner_config.max_region_bytes = data.at("maxRegionSize").get<uint64_t>();
         }
         if (data.contains("coalesceDistance")) {
-            cfg.converter_config.coalesce_distance = data.at("coalesceDistance").get<uint64_t>();
+            cfg.planner_config.coalesce_distance = data.at("coalesceDistance").get<uint64_t>();
         }
         if (data.contains("dynamicFilter")) {
-            cfg.converter_config.dynamic_filter = data.at("dynamicFilter").get<bool>();
+            cfg.planner_config.dynamic_filter = data.at("dynamicFilter").get<bool>();
         }
         if (data.contains("dynamicFilterMaxMatchFraction")) {
-            cfg.converter_config.dynamic_filter_max_match_fraction =
+            cfg.planner_config.dynamic_filter_max_match_fraction =
                 data.at("dynamicFilterMaxMatchFraction").get<double>();
         }
         if (data.contains("dynamicFilterSelectivityThreshold")) {
-            cfg.converter_config.dynamic_filter_selectivity_threshold =
+            cfg.planner_config.dynamic_filter_selectivity_threshold =
                 data.at("dynamicFilterSelectivityThreshold").get<double>();
         }
         if (data.contains("dynamicFilterMaxRowgroupCoverage")) {
-            cfg.converter_config.dynamic_filter_max_rowgroup_coverage =
+            cfg.planner_config.dynamic_filter_max_rowgroup_coverage =
                 data.at("dynamicFilterMaxRowgroupCoverage").get<double>();
         }
         if (data.contains("dynamicFilterMaxValues")) {
-            cfg.converter_config.dynamic_filter_max_values = data.at("dynamicFilterMaxValues").get<uint32_t>();
+            cfg.planner_config.dynamic_filter_max_values = data.at("dynamicFilterMaxValues").get<uint32_t>();
         }
         if (data.contains("dynamicFilterBloomBitsPerKey")) {
-            cfg.converter_config.dynamic_filter_bloom_bits_per_key =
+            cfg.planner_config.dynamic_filter_bloom_bits_per_key =
                 data.at("dynamicFilterBloomBitsPerKey").get<uint32_t>();
         }
         if (data.contains("dynamicFilterMaxBloomBytes")) {
-            cfg.converter_config.dynamic_filter_max_bloom_bytes =
+            cfg.planner_config.dynamic_filter_max_bloom_bytes =
                 data.at("dynamicFilterMaxBloomBytes").get<uint64_t>();
         }
         if (data.contains("dynamicFilterMaxChainDepth")) {
-            cfg.converter_config.dynamic_filter_max_chain_depth =
+            cfg.planner_config.dynamic_filter_max_chain_depth =
                 data.at("dynamicFilterMaxChainDepth").get<uint32_t>();
         }
         if (data.contains("fetcherThreads")) {

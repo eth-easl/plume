@@ -2,7 +2,7 @@
 #include "plume/catalog/plume_remote.hpp"
 #include "plume/execution/pipeline.hpp"
 #include "plume/parser/compile.hpp"
-#include "plume/parser/physical_plan.hpp"
+#include "plume/plan/physical_plan.hpp"
 
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
@@ -18,6 +18,7 @@
 using namespace plume;
 using namespace plume::catalog;
 using namespace plume::parser;
+using namespace plume::plan;
 
 namespace {
 
@@ -52,7 +53,7 @@ int main(int argc, char **argv) {
     std::string sql;
     std::string out_path = "query.ub";
     std::string name = "Query";
-    ConverterConfig config;
+    PlannerConfig config;
     size_t fetcher_threads = 10;
 
     for (int i = 1; i < argc; i++) {

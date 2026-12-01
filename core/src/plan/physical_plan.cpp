@@ -1,4 +1,4 @@
-#include "plume/parser/physical_plan.hpp"
+#include "plume/plan/physical_plan.hpp"
 
 #include "plume/execution/operators/aggregate.hpp"
 #include "plume/execution/operators/dynamic_filter.hpp"
@@ -13,7 +13,7 @@
 #include <algorithm>
 #include <sstream>
 
-namespace plume::parser {
+namespace plume::plan {
 
 using catalog::DataSourceType;
 
@@ -520,4 +520,4 @@ std::string PhysicalPlan::ToString() const {
     return out.str();
 }
 
-} // namespace plume::parser
+} // namespace plume::plan

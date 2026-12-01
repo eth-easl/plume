@@ -14,7 +14,7 @@
 #include "plume/execution/pipeline.hpp"
 #include "plume/memory/adapter.hpp"
 #include "plume/parser/converter.hpp"
-#include "plume/parser/physical_plan.hpp"
+#include "plume/plan/physical_plan.hpp"
 
 #include "duckdb/common/types/data_chunk.hpp"
 
@@ -32,6 +32,7 @@ using namespace plume;
 using namespace plume::catalog;
 using namespace plume::client;
 using namespace plume::parser;
+using namespace plume::plan;
 
 namespace {
 
@@ -79,11 +80,11 @@ std::vector<std::string> DuckRows(duckdb::Connection &con, const std::string &sq
     return rows;
 }
 
-// Build a ConverterConfig from the handful of knobs these tests vary; projection/
+// Build a PlannerConfig from the handful of knobs these tests vary; projection/
 // filter pushdown stay at their (enabled) default since no in-memory-table test
 // needs to toggle them.
-ConverterConfig Cfg(bool pre_aggregate, uint32_t max_splits = 1, uint64_t target_rows_per_split = 1u << 20) {
-    ConverterConfig cfg;
+PlannerConfig Cfg(bool pre_aggregate, uint32_t max_splits = 1, uint64_t target_rows_per_split = 1u << 20) {
+    PlannerConfig cfg;
     cfg.early_aggregation = pre_aggregate;
     cfg.max_splits = max_splits;
     cfg.target_rows_per_split = target_rows_per_split;
@@ -95,7 +96,7 @@ ConverterConfig Cfg(bool pre_aggregate, uint32_t max_splits = 1, uint64_t target
 void ExpectMatch(duckdb::Connection &con, const std::string &sql, bool ordered,
                  const SourceCatalog &sources = {}, bool pre_aggregate = true, uint32_t max_splits = 1,
                  uint64_t target_rows_per_split = 1u << 20) {
-    auto plan = BuildPhysicalPlan(con, sql, sources, Cfg(pre_aggregate, max_splits, target_rows_per_split)).unwrap();
+    auto plan = BuildPhysicalPlan(con, sql, Cfg(pre_aggregate, max_splits, target_rows_per_split)).unwrap();
     MockRuntime runtime(con);
     auto plume_rows = PlumeRows(runtime.Run(*plan));
     auto duck_rows = DuckRows(con, sql);
@@ -324,7 +325,7 @@ TEST_CASE("structure: decimal aggregate decompositions build (pre-aggregate on a
     const char *sql = "SELECT flag, sum(qty), sum(price * (1 - disc)), avg(qty), avg(disc), "
                       "min(price), max(price), count(*) FROM li GROUP BY flag";
     for (bool pa : {true, false}) {
-        CHECK(BuildPhysicalPlan(con, sql, {}, Cfg(pa)).is_ok());
+        CHECK(BuildPhysicalPlan(con, sql, Cfg(pa)).is_ok());
     }
 }
 
@@ -482,7 +483,7 @@ TEST_CASE("composition: structure for a single source stage") {
     duckdb::DuckDB db(nullptr);
     auto con = MakeDb(db);
     auto plan = BuildPhysicalPlan(con, "SELECT o_id, amount FROM orders WHERE amount > 20").unwrap();
-    auto comp = dandelion::BuildDandelionComposition(con, *plan, "Q", ConverterConfig{}).unwrap();
+    auto comp = dandelion::BuildDandelionComposition(con, *plan, "Q", PlannerConfig{}).unwrap();
 
     CHECK(CountLeaves(*plan, DataSourceType::LOCAL_TABLE) == 1); // one base table (orders)
     CHECK(FindLeaf(*plan, "orders") != nullptr);
@@ -506,7 +507,7 @@ TEST_CASE("composition: three-table join wiring") {
                                   "JOIN customers c ON o.cust = c.c_id "
                                   "JOIN tiers t ON c.tier = t.t_id")
                     .unwrap();
-    auto comp = dandelion::BuildDandelionComposition(con, *plan, "J3", ConverterConfig{}).unwrap();
+    auto comp = dandelion::BuildDandelionComposition(con, *plan, "J3", PlannerConfig{}).unwrap();
 
     CHECK(CountLeaves(*plan, DataSourceType::LOCAL_TABLE) == 3); // orders, customers, tiers
     CHECK(StageTemplates(comp).size() == plan->stages.size());
@@ -527,8 +528,7 @@ TEST_CASE("composition: data parallelism emits keyed shardings") {
     // two-phase grouped aggregate read its shuffled partials keyed (`keyed`/`anyKeyed`).
     auto plan = BuildPhysicalPlan(con,
                                   "SELECT c.name, sum(o.amount) FROM orders o JOIN customers c "
-                                  "ON o.cust = c.c_id GROUP BY c.name",
-                                  {}, Cfg(true, /*max_splits=*/4, /*target_rows_per_split=*/1))
+                                  "ON o.cust = c.c_id GROUP BY c.name", Cfg(true, /*max_splits=*/4, /*target_rows_per_split=*/1))
                     .unwrap();
     auto comp = dandelion::BuildDandelionComposition(con, *plan, "P", Cfg(true, /*max_splits=*/4,
                                                                           /*target_rows_per_split=*/1))
@@ -547,7 +547,7 @@ TEST_CASE("composition: data parallelism emits keyed shardings") {
                                         "SELECT c.name, sum(o.amount) FROM orders o JOIN customers c "
                                         "ON o.cust = c.c_id GROUP BY c.name")
                           .unwrap();
-    auto serial = dandelion::BuildDandelionComposition(con, *serial_plan, "S", ConverterConfig{}).unwrap();
+    auto serial = dandelion::BuildDandelionComposition(con, *serial_plan, "S", PlannerConfig{}).unwrap();
     CHECK(!ContainsKeyed(serial.dsl, "", " out_"));
 }
 
@@ -559,7 +559,7 @@ TEST_CASE("composition: cross join gives the probe side keyed sharding, "
     // end up as probe (keyed, split) and tiers as build (all, broadcast) — even
     // though composition.cpp only looks at each producer's own output_split, not
     // which relation is "orders" vs "tiers" by name.
-    auto plan = BuildPhysicalPlan(con, "SELECT o.o_id, t.label FROM orders o CROSS JOIN tiers t", {},
+    auto plan = BuildPhysicalPlan(con, "SELECT o.o_id, t.label FROM orders o CROSS JOIN tiers t",
                                   Cfg(true, /*max_splits=*/4, /*target_rows_per_split=*/1))
                     .unwrap();
 
@@ -627,10 +627,10 @@ TEST_CASE("structure: two-phase aggregation splits into partial + final") {
     auto con = MakeDb(db);
     const char *sql = "SELECT region, sum(amount) FROM orders GROUP BY region";
 
-    auto with = BuildPhysicalPlan(con, sql, {}, Cfg(/*pre_aggregate=*/true)).unwrap();
+    auto with = BuildPhysicalPlan(con, sql, Cfg(/*pre_aggregate=*/true)).unwrap();
     CHECK(CountOps(*with, exec::OpType::AGGREGATE) == 2); // partial (producing) + final
 
-    auto without = BuildPhysicalPlan(con, sql, {}, Cfg(/*pre_aggregate=*/false)).unwrap();
+    auto without = BuildPhysicalPlan(con, sql, Cfg(/*pre_aggregate=*/false)).unwrap();
     CHECK(CountOps(*without, exec::OpType::AGGREGATE) == 1); // single post-shuffle aggregate
 }
 
@@ -642,7 +642,7 @@ TEST_CASE("structure: DISTINCT aggregate parallelism is driven by input, not out
     con.Query("CREATE TABLE big(g INTEGER, v INTEGER)");
     con.Query("INSERT INTO big SELECT (i % 5), i FROM range(2000) t(i)");
 
-    ConverterConfig cfg = Cfg(true, /*max_splits=*/100, /*target_rows_per_split=*/1);
+    PlannerConfig cfg = Cfg(true, /*max_splits=*/100, /*target_rows_per_split=*/1);
 
     auto MaxPartitions = [](const PhysicalPlan &plan) {
         uint32_t n = 0;
@@ -655,13 +655,13 @@ TEST_CASE("structure: DISTINCT aggregate parallelism is driven by input, not out
     // count(DISTINCT v): forced single-phase (DISTINCT has no algebraic combine). The
     // shuffle must size off the ~2000-row input estimate (capped at max_splits=100),
     // not the ~5-group output estimate.
-    auto distinct_plan = BuildPhysicalPlan(con, "SELECT g, count(DISTINCT v) FROM big GROUP BY g", {}, cfg).unwrap();
+    auto distinct_plan = BuildPhysicalPlan(con, "SELECT g, count(DISTINCT v) FROM big GROUP BY g", cfg).unwrap();
     CHECK(MaxPartitions(*distinct_plan) > 5);
 
     // first(v): also forced single-phase (not in the two-phase whitelist), but with no
     // DISTINCT involved the shuffle must still size off the (small) output-group
     // estimate, same as before this fix — not the 2000-row input.
-    auto first_plan = BuildPhysicalPlan(con, "SELECT g, first(v) FROM big GROUP BY g", {}, cfg).unwrap();
+    auto first_plan = BuildPhysicalPlan(con, "SELECT g, first(v) FROM big GROUP BY g", cfg).unwrap();
     CHECK(MaxPartitions(*first_plan) <= 10);
 }
 
@@ -731,8 +731,7 @@ TEST_CASE("split: join inputs co-partition by their join keys") {
     // target_rows_per_split=1 with the cap pushes parallelizable shuffles to the
     // cardinality estimate (>=1), bounded by the cap.
     auto plan = BuildPhysicalPlan(con,
-                                  "SELECT o.o_id, c.name FROM orders o JOIN customers c ON o.cust = c.c_id",
-                                  {}, Cfg(true, cap, 1))
+                                  "SELECT o.o_id, c.name FROM orders o JOIN customers c ON o.cust = c.c_id", Cfg(true, cap, 1))
                     .unwrap();
 
     const Stage *join = nullptr;
@@ -762,8 +761,7 @@ TEST_CASE("split: grouped aggregate keys by its group columns; sort gathers seri
     // Two-phase grouped aggregate: the producing (partial) stage hash-partitions by
     // the leading group-key column [0].
     {
-        auto plan = BuildPhysicalPlan(con, "SELECT region, sum(amount) FROM orders GROUP BY region",
-                                      {}, Cfg(/*pre_aggregate=*/true, cap, 1))
+        auto plan = BuildPhysicalPlan(con, "SELECT region, sum(amount) FROM orders GROUP BY region", Cfg(/*pre_aggregate=*/true, cap, 1))
                         .unwrap();
         bool keyed = false;
         for (const auto &s : plan->stages) {
@@ -781,8 +779,7 @@ TEST_CASE("split: grouped aggregate keys by its group columns; sort gathers seri
     // Single-phase grouped aggregate (pre_aggregate off): the producer hash-partitions
     // by the group-key column [0] so equal groups meet in a single aggregate invocation.
     {
-        auto plan = BuildPhysicalPlan(con, "SELECT region, sum(amount) FROM orders GROUP BY region",
-                                      {}, Cfg(/*pre_aggregate=*/false, cap, 1))
+        auto plan = BuildPhysicalPlan(con, "SELECT region, sum(amount) FROM orders GROUP BY region", Cfg(/*pre_aggregate=*/false, cap, 1))
                         .unwrap();
         bool keyed = false;
         for (const auto &s : plan->stages) {
@@ -800,7 +797,7 @@ TEST_CASE("split: grouped aggregate keys by its group columns; sort gathers seri
     // A global sort gathers every row into one invocation: its producer is serial.
     {
         auto plan =
-            BuildPhysicalPlan(con, "SELECT o_id FROM orders ORDER BY o_id", {}, Cfg(true, cap, 1))
+            BuildPhysicalPlan(con, "SELECT o_id FROM orders ORDER BY o_id", Cfg(true, cap, 1))
                 .unwrap();
         for (const auto &s : plan->stages) {
             CHECK(s->pipeline.output_split.partitions == 1);
@@ -819,7 +816,7 @@ TEST_CASE("structure: dead join-key columns are pruned before the aggregate shuf
     // BuildAggregate.)
     const char *sql = "SELECT c.name, count(*) FROM orders o JOIN customers c "
                       "ON o.cust = c.c_id GROUP BY c.name";
-    auto plan = BuildPhysicalPlan(con, sql, {}, Cfg(/*pre_aggregate=*/true)).unwrap();
+    auto plan = BuildPhysicalPlan(con, sql, Cfg(/*pre_aggregate=*/true)).unwrap();
     CHECK(!AnyJoinOutputCarries(*plan, "cust"));
     CHECK(!AnyJoinOutputCarries(*plan, "c_id"));
 }
@@ -844,8 +841,7 @@ TEST_CASE("composition: uncorrelated scalar subquery comparison gives the "
           "bigger side keyed sharding, the subquery side all") {
     duckdb::DuckDB db(nullptr);
     auto con = MakeDb(db);
-    auto plan = BuildPhysicalPlan(con, "SELECT o_id, amount FROM orders WHERE amount > (SELECT avg(amount) FROM orders)",
-                                  {}, Cfg(true, /*max_splits=*/8, /*target_rows_per_split=*/1))
+    auto plan = BuildPhysicalPlan(con, "SELECT o_id, amount FROM orders WHERE amount > (SELECT avg(amount) FROM orders)", Cfg(true, /*max_splits=*/8, /*target_rows_per_split=*/1))
                     .unwrap();
 
     const Stage *join = nullptr;
@@ -1021,7 +1017,7 @@ TEST_CASE("composition: CTE/DELIM plan wires stage-output fan-out") {
     }
     CHECK(fan_out);
 
-    auto comp = dandelion::BuildDandelionComposition(con, *plan, "Q2", ConverterConfig{}).unwrap();
+    auto comp = dandelion::BuildDandelionComposition(con, *plan, "Q2", PlannerConfig{}).unwrap();
     auto templates = StageTemplates(comp);
     CHECK(templates.size() == plan->stages.size());
     for (auto &st : templates) {
@@ -1060,7 +1056,7 @@ TEST_CASE("dynamic filter: attaches to an INNER join's build side, marks the rem
     duckdb::DuckDB db(nullptr);
     auto con = MakeRemoteJoinDb(db, /*orders_cardinality=*/1'000'000);
     auto plan = BuildPhysicalPlan(con, "SELECT o.o_id, c.name FROM plume_remote('remote_orders') o "
-                                       "JOIN customers c ON o.cust = c.cust", {}, Cfg(true))
+                                       "JOIN customers c ON o.cust = c.cust", Cfg(true))
                     .unwrap();
 
     const LeafStage *orders = FindLeaf(*plan, "remote_orders");
@@ -1095,7 +1091,7 @@ TEST_CASE("dynamic filter: producing leaf stage's dynFilter output is actually b
     duckdb::DuckDB db(nullptr);
     auto con = MakeRemoteJoinDb(db, /*orders_cardinality=*/1'000'000);
     auto plan = BuildPhysicalPlan(con, "SELECT o.o_id, c.name FROM plume_remote('remote_orders') o "
-                                       "JOIN customers c ON o.cust = c.cust", {}, Cfg(true))
+                                       "JOIN customers c ON o.cust = c.cust", Cfg(true))
                     .unwrap();
 
     const LeafStage *orders = FindLeaf(*plan, "remote_orders");
@@ -1123,7 +1119,7 @@ TEST_CASE("dynamic filter: probe column sorted in the files -> pq_prepare prunes
     // "cust" row groups [0,99], [100,199], ... -> each spans 1/4 of the range.
     auto con = MakeRemoteJoinDb(db, 1'000'000, {{0, 99}, {100, 199}, {200, 299}, {300, 399}});
     auto plan = BuildPhysicalPlan(con, "SELECT o.o_id, c.name FROM plume_remote('remote_orders') o "
-                                       "JOIN customers c ON o.cust = c.cust", {}, Cfg(true))
+                                       "JOIN customers c ON o.cust = c.cust", Cfg(true))
                     .unwrap();
     const LeafStage *orders = FindLeaf(*plan, "remote_orders");
     CHECK(OnlyDynFilter(orders).prune);
@@ -1138,7 +1134,7 @@ TEST_CASE("dynamic filter: probe column sorted in the files -> pq_prepare prunes
     duckdb::DuckDB db2(nullptr);
     auto con2 = MakeRemoteJoinDb(db2, 1'000'000, {{0, 399}, {1, 398}, {0, 397}, {2, 399}});
     auto plan2 = BuildPhysicalPlan(con2, "SELECT o.o_id, c.name FROM plume_remote('remote_orders') o "
-                                         "JOIN customers c ON o.cust = c.cust", {}, Cfg(true))
+                                         "JOIN customers c ON o.cust = c.cust", Cfg(true))
                      .unwrap();
     const LeafStage *orders2 = FindLeaf(*plan2, "remote_orders");
     CHECK(!OnlyDynFilter(orders2).prune);
@@ -1167,7 +1163,7 @@ TEST_CASE("dynamic filter: attached by the share of build keys the build side ke
         duckdb::DuckDB db(nullptr);
         auto con = MakeRemoteJoinDb(db, 1'000'000, {}, std::make_shared<FakeRemoteCustomers>(10'000));
         auto plan = BuildPhysicalPlan(con, "SELECT o.o_id, c.name FROM plume_remote('remote_orders') o "
-                                           "JOIN plume_remote('remote_customers') c ON o.cust = c.cust", {}, Cfg(true))
+                                           "JOIN plume_remote('remote_customers') c ON o.cust = c.cust", Cfg(true))
                         .unwrap();
         CHECK(!HasDynFilter(FindLeaf(*plan, "remote_orders")));
     }
@@ -1177,7 +1173,7 @@ TEST_CASE("dynamic filter: attached by the share of build keys the build side ke
         auto con = MakeRemoteJoinDb(db, 1'000'000, {}, std::make_shared<FakeRemoteCustomers>(10'000));
         auto plan = BuildPhysicalPlan(con, "SELECT o.o_id, c.name FROM plume_remote('remote_orders') o "
                                            "JOIN plume_remote('remote_customers') c ON o.cust = c.cust "
-                                           "WHERE c.name = 'alice'", {}, Cfg(true))
+                                           "WHERE c.name = 'alice'", Cfg(true))
                         .unwrap();
         CHECK(HasDynFilter(FindLeaf(*plan, "remote_orders")));
     }
@@ -1188,7 +1184,7 @@ namespace {
 std::unique_ptr<PhysicalPlan> RemoteJoinPlan(const std::string &sql) {
     duckdb::DuckDB db(nullptr);
     auto con = MakeRemoteJoinDb(db, 1'000'000);
-    return BuildPhysicalPlan(con, sql, {}, Cfg(true)).unwrap();
+    return BuildPhysicalPlan(con, sql, Cfg(true)).unwrap();
 }
 
 size_t CountDynamicFilterBuilds(const PhysicalPlan &plan) {
@@ -1272,7 +1268,7 @@ TEST_CASE("dynamic filter: star schema -> several builds filter one scan, bound 
     con.Query("INSERT INTO items VALUES (1, 'x'), (3, 'y')");
     auto plan = BuildPhysicalPlan(con, "SELECT o.o_id, c.name, i.label FROM plume_remote('remote_orders') o "
                                        "JOIN customers c ON o.cust = c.cust "
-                                       "JOIN items i ON o.o_id = i.item", {}, Cfg(true))
+                                       "JOIN items i ON o.o_id = i.item", Cfg(true))
                     .unwrap();
 
     const LeafStage *orders = FindLeaf(*plan, "remote_orders");
@@ -1314,7 +1310,7 @@ TEST_CASE("dynamic filter: prune mode is decided per filter") {
     con.Query("INSERT INTO items VALUES (1, 'x'), (3, 'y')");
     auto plan = BuildPhysicalPlan(con, "SELECT o.o_id, c.name, i.label FROM plume_remote('remote_orders') o "
                                        "JOIN customers c ON o.cust = c.cust "
-                                       "JOIN items i ON o.o_id = i.item", {}, Cfg(true))
+                                       "JOIN items i ON o.o_id = i.item", Cfg(true))
                     .unwrap();
     const LeafStage *orders = FindLeaf(*plan, "remote_orders");
     CHECK(orders->dynamic_filter_inputs.size() == 2);
@@ -1373,8 +1369,8 @@ struct DynFilterParquetDb {
     // Runs `sql` (over plume_remote('pq_orders')) through the mock runtime and checks the result
     // against DuckDB running it over read_parquet. Returns the plan and the runtime for inspection.
     std::pair<std::unique_ptr<PhysicalPlan>, std::unique_ptr<MockRuntime>> ExpectMatch(
-            const std::string &sql, const ConverterConfig &cfg = Cfg(true)) {
-        auto plan = BuildPhysicalPlan(con, sql, *catalog, cfg).unwrap();
+            const std::string &sql, const PlannerConfig &cfg = Cfg(true)) {
+        auto plan = BuildPhysicalPlan(con, sql, cfg).unwrap();
         auto runtime = std::make_unique<MockRuntime>(con);
         auto plume_rows = PlumeRows(runtime->Run(*plan));
         std::string duck_sql = sql;
@@ -1560,15 +1556,14 @@ TEST_CASE("dynamic filter: dropped when the probe scan is shared with another co
     CHECK(CountDynamicFilterBuilds(*plan) == 0);
 }
 
-TEST_CASE("dynamic filter: disabled via ConverterConfig -> leaf isn't marked") {
+TEST_CASE("dynamic filter: disabled via PlannerConfig -> leaf isn't marked") {
     duckdb::DuckDB db(nullptr);
     auto con = MakeRemoteJoinDb(db, /*orders_cardinality=*/1'000'000);
-    ConverterConfig cfg;
+    PlannerConfig cfg;
     cfg.dynamic_filter = false;
     auto plan = BuildPhysicalPlan(con,
                                   "SELECT o.o_id, c.name FROM plume_remote('remote_orders') o "
-                                  "JOIN customers c ON o.cust = c.cust",
-                                  {}, cfg)
+                                  "JOIN customers c ON o.cust = c.cust", cfg)
                     .unwrap();
 
     const LeafStage *orders = FindLeaf(*plan, "remote_orders");
@@ -1582,12 +1577,11 @@ TEST_CASE("dynamic filter: build side too large relative to the probe -> not att
     // The probe (remote_orders) is only 10 rows; customers' 2 rows are not <= 10 * 0.2 = 2...
     // make it unambiguous by using a threshold no real cardinality clears.
     auto con = MakeRemoteJoinDb(db, /*orders_cardinality=*/10);
-    ConverterConfig cfg;
+    PlannerConfig cfg;
     cfg.dynamic_filter_selectivity_threshold = 0.0; // nothing clears this but an empty build side
     auto plan = BuildPhysicalPlan(con,
                                   "SELECT o.o_id, c.name FROM plume_remote('remote_orders') o "
-                                  "JOIN customers c ON o.cust = c.cust",
-                                  {}, cfg)
+                                  "JOIN customers c ON o.cust = c.cust", cfg)
                     .unwrap();
 
     const LeafStage *orders = FindLeaf(*plan, "remote_orders");
@@ -1598,7 +1592,7 @@ TEST_CASE("dynamic filter: not attached for a join that keeps unmatched probe ro
     duckdb::DuckDB db(nullptr);
     auto con = MakeRemoteJoinDb(db, /*orders_cardinality=*/1'000'000);
     auto plan = BuildPhysicalPlan(con, "SELECT o.o_id, c.name FROM plume_remote('remote_orders') o "
-                                       "LEFT JOIN customers c ON o.cust = c.cust", {}, Cfg(true))
+                                       "LEFT JOIN customers c ON o.cust = c.cust", Cfg(true))
                     .unwrap();
 
     const LeafStage *orders = FindLeaf(*plan, "remote_orders");
@@ -1610,7 +1604,7 @@ TEST_CASE("dynamic filter: not attached when the probe side isn't a remote parqu
     duckdb::DuckDB db(nullptr);
     auto con = MakeDb(db);
     auto plan = BuildPhysicalPlan(con, "SELECT o.o_id, c.name FROM orders o JOIN customers c "
-                                       "ON o.cust = c.c_id", {}, Cfg(true))
+                                       "ON o.cust = c.c_id", Cfg(true))
                     .unwrap();
     CHECK(CountDynamicFilterBuilds(*plan) == 0);
 }
@@ -1727,7 +1721,7 @@ TEST_CASE("structure: an aggregate over a keyed join on its group key is fused i
     duckdb::DuckDB db(nullptr);
     auto con = MakeDb(db);
     const char *sql = "SELECT c_id, count(*), sum(amount) FROM orders JOIN customers ON cust = c_id GROUP BY c_id";
-    auto plan = BuildPhysicalPlan(con, sql, {}, Cfg(true, /*max_splits=*/4, /*target_rows_per_split=*/1)).unwrap();
+    auto plan = BuildPhysicalPlan(con, sql, Cfg(true, /*max_splits=*/4, /*target_rows_per_split=*/1)).unwrap();
 
     CHECK(CountOps(*plan, exec::OpType::AGGREGATE) == 1); // no partial + combine
     size_t join_stages = 0;
@@ -1806,7 +1800,7 @@ TEST_CASE("structure: sum_no_overflow survives into the plan") {
     con.Query("CREATE TABLE t(g INTEGER, i INTEGER)");
     con.Query("INSERT INTO t VALUES (1, 5), (1, 6), (2, 7)");
     for (bool pa : {true, false}) {
-        auto plan = BuildPhysicalPlan(con, "SELECT g, sum(i) FROM t GROUP BY g", {}, Cfg(pa)).unwrap();
+        auto plan = BuildPhysicalPlan(con, "SELECT g, sum(i) FROM t GROUP BY g", Cfg(pa)).unwrap();
         bool found = false;
         for (const auto &stage : plan->stages) {
             for (const auto &op : stage->pipeline.operators) {
@@ -1857,7 +1851,7 @@ TEST_CASE("e2e: remote parquet stats enable sum_no_overflow") {
                              "WHERE dt >= DATE '2024-03-01' GROUP BY g";
     auto with = [&](const std::string &from) { return duckdb::StringUtil::Format("SELECT " + body, from); };
     for (bool pa : {true, false}) {
-        auto plan = BuildPhysicalPlan(con, with("plume_remote('pq_stats')"), *catalog, Cfg(pa)).unwrap();
+        auto plan = BuildPhysicalPlan(con, with("plume_remote('pq_stats')"), Cfg(pa)).unwrap();
         size_t no_overflow = 0;
         for (const auto &stage : plan->stages) {
             for (const auto &op : stage->pipeline.operators) {
@@ -2061,7 +2055,7 @@ TEST_CASE("e2e: stages that must run on an empty input (optional bindings)") {
     // Only the inputs a stage can run without are bound `optional`.
     auto opts = [&con](const std::string &sql) {
         auto plan = BuildPhysicalPlan(con, sql).unwrap();
-        auto comp = dandelion::BuildDandelionComposition(con, *plan, "q", ConverterConfig{}).unwrap();
+        auto comp = dandelion::BuildDandelionComposition(con, *plan, "q", PlannerConfig{}).unwrap();
         size_t n = 0;
         for (size_t pos = comp.dsl.find("optional"); pos != std::string::npos;
              pos = comp.dsl.find("optional", pos + 1)) {

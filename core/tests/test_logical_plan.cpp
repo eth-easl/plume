@@ -1,0 +1,419 @@
+#include "test_util.hpp"
+
+#include "plume/catalog/catalog.hpp"
+#include "plume/execution/operators/aggregate.hpp"
+#include "plume/execution/operators/dynamic_filter.hpp"
+#include "plume/execution/operators/filter.hpp"
+#include "plume/execution/operators/join.hpp"
+#include "plume/execution/operators/limit.hpp"
+#include "plume/execution/operators/projection.hpp"
+#include "plume/expression/expression.hpp"
+#include "plume/plan/logical_plan.hpp"
+#include "plume/plan/planner_passes.hpp"
+#include "plume/plan/physical_plan.hpp"
+
+#include "duckdb/common/types/value.hpp"
+
+using namespace plume;
+using namespace plume::plan;
+using namespace plume::exec;
+using namespace plume::expr;
+using duckdb::ExpressionType;
+using duckdb::Value;
+using plume::catalog::DataSource;
+using plume::catalog::DataSourceType;
+using plume::catalog::RemoteResolver;
+
+namespace {
+
+ColumnType I32() { return {TypeId::INT32}; }
+ColumnType I64() { return {TypeId::INT64}; }
+
+Schema TwoColumns() { return Schema{{{"a", I32(), true}, {"b", I32(), true}}}; }
+
+struct FakeRemoteSource : DataSource {
+    explicit FakeRemoteSource(std::string n) : DataSource(DataSourceType::REMOTE_PARQUET) {
+        name = std::move(n);
+        schema = TwoColumns();
+        cardinality_total = 100;
+    }
+    Result<void> Resolve(const RemoteResolver &) override { return Ok(); }
+};
+
+std::shared_ptr<FilterTemplate> EqFilter(uint32_t column, int32_t k) {
+    auto pred = ExprNode::Comparison(ExpressionType::COMPARE_EQUAL, ExprNode::Reference(column, I32()),
+                                     ExprNode::Constant(Value::INTEGER(k), I32()));
+    return std::make_shared<FilterTemplate>(std::move(pred));
+}
+
+// Splits every estimate of 100 rows into 4 partitions.
+PlannerConfig SplittingConfig() {
+    PlannerConfig cfg;
+    cfg.max_splits = 4;
+    cfg.target_rows_per_split = 25;
+    return cfg;
+}
+
+// Builds logical plans from positional operators; the last node built becomes the root.
+struct Builder {
+    LogicalPlan plan;
+
+    NodeId Scan(std::shared_ptr<DataSource> source) {
+        auto scan = std::make_shared<ScanSource>();
+        scan->source = std::move(source);
+        const NodeId n = plan.AddScan(std::move(scan), TwoColumns());
+        plan.SetEstimatedRows(n, 100);
+        return Root(n);
+    }
+    NodeId Scan(const std::string &name) { return Scan(std::make_shared<FakeRemoteSource>(name)); }
+    NodeId Filter(NodeId input, uint32_t column, int32_t k) {
+        return Root(plan.AddOperator(input, EqFilter(column, k), plan[input].OutputSchema()).unwrap());
+    }
+    NodeId Join(NodeId left, NodeId right, JoinKind kind = JoinKind::INNER, uint32_t lk = 0, uint32_t rk = 0) {
+        auto t = std::make_shared<JoinTemplate>(std::vector<uint32_t>{lk}, std::vector<uint32_t>{rk},
+                                                plan[right].OutputSchema(), kind);
+        const NodeId n = plan.AddJoin(left, right, std::move(t)).unwrap();
+        plan.SetEstimatedRows(n, 100);
+        return Root(n);
+    }
+    NodeId CrossProduct(NodeId left, NodeId right) {
+        auto t = std::make_shared<JoinTemplate>(std::vector<uint32_t>{}, std::vector<uint32_t>{},
+                                                plan[right].OutputSchema(), JoinKind::INNER);
+        return Root(plan.AddJoin(left, right, std::move(t)).unwrap());
+    }
+    // sum(column `sum_col`) grouped by `group_col`.
+    NodeId SumBy(NodeId input, uint32_t group_col, uint32_t sum_col = 1) {
+        std::vector<AggregateSpec> aggs{{"sum", I64(), {ExprNode::Reference(sum_col, I32())}}};
+        auto t = std::make_shared<AggregateTemplate>(std::move(aggs),
+                                                     std::vector<ExprNode>{ExprNode::Reference(group_col, I32())});
+        const Schema out = AggregateSchema(*t, plan[input].OutputSchema());
+        const NodeId n = plan.AddOperator(input, std::move(t), out).unwrap();
+        plan.SetEstimatedRows(n, 100);
+        return Root(n);
+    }
+    NodeId Root(NodeId n) {
+        plan.root = n;
+        return n;
+    }
+    ColumnId Id(NodeId node, uint32_t position) const { return plan[node].columns[position].id; }
+
+    std::unique_ptr<PhysicalPlan> Lower(const PlannerConfig &cfg = {}, bool share = true) {
+        if (share) {
+            ShareSubplans(plan, cfg).unwrap();
+        }
+        LogicalPlan physical = plan;
+        PlanExchanges(physical, cfg).unwrap();
+        return BuildStages(physical, cfg).unwrap();
+    }
+};
+
+size_t CountOps(const PhysicalPlan &plan, OpType type) {
+    size_t n = 0;
+    for (auto &s : plan.stages) {
+        for (auto &op : s->pipeline.operators) {
+            n += op->type == type;
+        }
+    }
+    return n;
+}
+
+size_t CountLeaves(const PhysicalPlan &plan) {
+    size_t n = 0;
+    for (auto &s : plan.stages) {
+        n += s->IsLeaf();
+    }
+    return n;
+}
+
+std::vector<const DynamicFilterBuildTemplate *> Taps(const Stage &stage) {
+    std::vector<const DynamicFilterBuildTemplate *> out;
+    for (auto &op : stage.pipeline.operators) {
+        if (auto *d = dynamic_cast<DynamicFilterBuildTemplate *>(op.get())) {
+            out.push_back(d);
+        }
+    }
+    return out;
+}
+
+const Stage *LeafOf(const PhysicalPlan &plan, const std::string &name) {
+    for (auto &s : plan.stages) {
+        if (s->IsLeaf() && static_cast<const LeafStage &>(*s).data_source->name == name) {
+            return s.get();
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
+// --- column ids and lineage ---------------------------------------------------------------
+
+TEST_CASE("logical plan: passthrough columns keep their id, computed columns get a new one") {
+    Builder b;
+    auto t = b.Scan("t");
+    auto f = b.Filter(t, 0, 1);
+    CHECK(b.plan[f].ColumnIds() == b.plan[t].ColumnIds());
+
+    auto proj = std::make_shared<ProjectionTemplate>();
+    proj->projections.push_back(ExprNode::Reference(1, I32()));
+    proj->projections.push_back(ExprNode::Reference(1, I32())); // the same column twice
+    proj->projections.push_back(ExprNode::Constant(Value::INTEGER(7), I32()));
+    Schema out{{{"b", I32(), true}, {"b2", I32(), true}, {"c", I32(), true}}};
+    auto p = b.plan.AddOperator(f, proj, out).unwrap();
+    CHECK(b.Id(p, 0) == b.Id(t, 1));
+    CHECK(b.Id(p, 1) != b.Id(t, 1)); // a node never outputs an id twice
+    CHECK(b.plan[p].Op<ProjectionTemplate>().projections[0].ref_index == b.Id(t, 1));
+}
+
+TEST_CASE("logical plan: a self-join renames its build side") {
+    Builder b;
+    auto t = b.Scan("t");
+    auto j = b.Join(t, t);
+    const auto &join = b.plan[j];
+    CHECK(join.columns.size() == 4);
+    CHECK(join.inputs[0] == t);
+    CHECK(join.inputs[1] != t);
+    CHECK(b.plan.IsRename(join.inputs[1]));
+    CHECK(join.Op<JoinTemplate>().right_keys[0] == b.Id(join.inputs[1], 0));
+}
+
+TEST_CASE("logical plan: lineage traces through projections and joins and stops at a limit") {
+    Builder b;
+    auto t = b.Scan("t");
+    auto u = b.Scan("u");
+    auto j = b.Join(t, u);
+    const ColumnId u_b = b.Id(u, 1);
+    auto traced = b.plan.TraceToScan(j, u_b);
+    CHECK(traced && traced->scan == u && traced->scan_column == 1 && traced->file_column == 1);
+    // Cached: the same answer again.
+    auto again = b.plan.TraceToScan(j, u_b);
+    CHECK(again && again->scan == u);
+
+    auto limit = std::make_shared<LimitTemplate>();
+    limit->has_limit = true;
+    limit->limit = 1;
+    auto l = b.plan.AddOperator(j, limit, b.plan[j].OutputSchema()).unwrap();
+    CHECK(!b.plan.TraceToScan(l, u_b));
+}
+
+// --- subplan sharing ----------------------------------------------------------------------
+
+TEST_CASE("share subplans: scans of one remote source are read once, differing filters fork") {
+    auto src = std::make_shared<FakeRemoteSource>("t");
+    Builder b;
+    auto f1 = b.Filter(b.Scan(src), 0, 1);
+    auto f2 = b.Filter(b.Scan(src), 0, 2);
+    b.Join(f1, f2);
+    auto plan = b.Lower();
+
+    CHECK(CountLeaves(*plan) == 1);
+    CHECK(LeafOf(*plan, "t")->pipeline.operators.empty()); // no filter fused onto the shared leaf
+    CHECK(CountOps(*plan, OpType::FILTER) == 2);
+}
+
+TEST_CASE("share subplans: an identical filter over a shared scan is evaluated once") {
+    auto src = std::make_shared<FakeRemoteSource>("t");
+    Builder b;
+    auto f1 = b.Filter(b.Scan(src), 0, 1);
+    auto f2 = b.Filter(b.Scan(src), 0, 1);
+    b.Join(f1, f2);
+    auto plan = b.Lower();
+
+    CHECK(CountLeaves(*plan) == 1);
+    CHECK(CountOps(*plan, OpType::FILTER) == 1);
+    // The join reads the filter's stage on both sides.
+    for (auto &s : plan->stages) {
+        if (s->LeadsWithJoin()) {
+            CHECK(s->input_stages[0] == s->input_stages[1]);
+        }
+    }
+}
+
+TEST_CASE("share subplans: disabled, every scan reads its source") {
+    auto src = std::make_shared<FakeRemoteSource>("t");
+    Builder b;
+    b.Join(b.Scan(src), b.Scan(src));
+    PlannerConfig cfg;
+    cfg.optimize_remote_fetching = false;
+    CHECK(CountLeaves(*b.Lower(cfg)) == 2);
+}
+
+// --- exchanges and aggregates -------------------------------------------------------------
+
+TEST_CASE("exchanges: an aggregate over an unpartitioned input runs in two phases") {
+    Builder b;
+    b.SumBy(b.Scan("t"), 0);
+    auto plan = b.Lower(SplittingConfig());
+    CHECK(CountOps(*plan, OpType::AGGREGATE) == 2);
+    CHECK(plan->stages.size() == 2);
+    CHECK(LeafOf(*plan, "t")->pipeline.output_split.partitions == 4);
+}
+
+TEST_CASE("exchanges: an aggregate fuses into a join stage partitioned by its group key") {
+    for (uint32_t group_col : {0u, 2u}) { // probe key, build key
+        Builder b;
+        b.SumBy(b.Join(b.Scan("t"), b.Scan("u")), group_col);
+        auto plan = b.Lower(SplittingConfig());
+        CHECK(CountOps(*plan, OpType::AGGREGATE) == 1);
+        CHECK(plan->stages.size() == 3);
+        const Stage &root = *plan->stages[plan->root_idx];
+        CHECK(root.pipeline.operators.size() == 2);
+        CHECK(root.pipeline.operators[0]->type == OpType::JOIN);
+        CHECK(root.pipeline.operators[1]->type == OpType::AGGREGATE);
+    }
+    // A non-key column isn't partitioned.
+    Builder b;
+    b.SumBy(b.Join(b.Scan("t"), b.Scan("u")), 1, 0);
+    CHECK(CountOps(*b.Lower(SplittingConfig()), OpType::AGGREGATE) == 2);
+}
+
+TEST_CASE("exchanges: only join sides whose keys can't be NULL-extended partition the output") {
+    struct Case {
+        JoinKind kind;
+        bool probe_ok;
+        bool build_ok;
+    };
+    for (Case c : {Case{JoinKind::LEFT, true, false}, Case{JoinKind::RIGHT, false, true},
+                   Case{JoinKind::OUTER, false, false}}) {
+        for (bool probe_key : {true, false}) {
+            Builder b;
+            b.SumBy(b.Join(b.Scan("t"), b.Scan("u"), c.kind), probe_key ? 0 : 2);
+            const bool fused = probe_key ? c.probe_ok : c.build_ok;
+            CHECK(CountOps(*b.Lower(SplittingConfig()), OpType::AGGREGATE) == (fused ? 1u : 2u));
+        }
+    }
+}
+
+TEST_CASE("exchanges: partitioning passes through filters") {
+    Builder b;
+    auto j = b.Join(b.Scan("t"), b.Scan("u"));
+    b.SumBy(b.Filter(j, 1, 3), 0);
+    CHECK(CountOps(*b.Lower(SplittingConfig()), OpType::AGGREGATE) == 1);
+}
+
+TEST_CASE("exchanges: a single partition is not a partitioning") {
+    Builder b;
+    b.SumBy(b.Join(b.Scan("t"), b.Scan("u")), 0);
+    CHECK(CountOps(*b.Lower(), OpType::AGGREGATE) == 2);
+}
+
+TEST_CASE("exchanges: an aggregate reuses the split a later join makes of its shared input") {
+    Builder b;
+    auto t = b.Scan("t");
+    auto agg = b.SumBy(t, 0);
+    auto j = b.Join(t, b.Scan("u")); // splits t by column 0
+    b.Join(agg, j);
+    auto plan = b.Lower(SplittingConfig());
+
+    CHECK(CountOps(*plan, OpType::AGGREGATE) == 1);
+    const Stage &leaf = *LeafOf(*plan, "t");
+    CHECK(leaf.pipeline.output_split.partitions == 4);
+    CHECK(leaf.pipeline.output_split.key_columns == std::vector<uint32_t>{0});
+}
+
+TEST_CASE("exchanges: early aggregation disabled, an unpartitioned aggregate runs once") {
+    Builder b;
+    b.SumBy(b.Scan("t"), 0);
+    PlannerConfig cfg = SplittingConfig();
+    cfg.early_aggregation = false;
+    auto plan = b.Lower(cfg);
+    CHECK(CountOps(*plan, OpType::AGGREGATE) == 1);
+    CHECK(LeafOf(*plan, "t")->pipeline.output_split.partitions == 4);
+}
+
+TEST_CASE("exchanges: a cross product broadcasts the smaller side and keeps the column order") {
+    Builder b;
+    auto small = b.Scan("small");
+    b.plan.SetEstimatedRows(small, 10);
+    auto big = b.Scan("big");
+    b.plan.SetEstimatedRows(big, 1000);
+    auto cp = b.CrossProduct(small, big);
+    const auto ids = b.plan[cp].ColumnIds();
+
+    LogicalPlan physical = b.plan;
+    PlanExchanges(physical, SplittingConfig()).unwrap();
+    CHECK(physical[physical.root].ColumnIds() == ids);
+    auto plan = BuildStages(physical, SplittingConfig()).unwrap();
+    const Stage *join = nullptr;
+    for (auto &s : plan->stages) {
+        if (s->LeadsWithJoin()) {
+            join = s.get();
+        }
+    }
+    CHECK(join != nullptr);
+    CHECK(plan->stages[join->input_stages[0]]->pipeline.output_split.partitions == 4); // big probes
+    CHECK(plan->stages[join->input_stages[1]]->pipeline.output_split.partitions == 1); // small is broadcast
+}
+
+TEST_CASE("stages: a node split two different ways feeds each consumer its own split") {
+    Builder b;
+    auto f = b.Filter(b.Scan("t"), 0, 1);
+    auto j0 = b.Join(f, b.Scan("u0"), JoinKind::INNER, 0, 0); // f split by column 0
+    auto j1 = b.Join(f, b.Scan("u1"), JoinKind::INNER, 1, 0); // f split by column 1
+    b.CrossProduct(j0, j1);
+    auto plan = b.Lower(SplittingConfig());
+
+    int checked = 0;
+    for (auto &s : plan->stages) {
+        if (!s->LeadsWithJoin()) {
+            continue;
+        }
+        const auto &join = static_cast<const JoinTemplate &>(*s->pipeline.operators[0]);
+        const auto &probe = plan->stages[s->input_stages[0]]->pipeline.output_split;
+        if (probe.partitions == 4 && probe.key_columns.size() == 1) {
+            CHECK(probe.key_columns[0] == join.left_keys[0]);
+            checked++;
+        }
+    }
+    CHECK(checked >= 2);
+    CHECK(CountOps(*plan, OpType::FILTER) == 1);
+}
+
+// --- dynamic filter taps ------------------------------------------------------------------
+
+TEST_CASE("stages: a dynamic filter links its build stage to the target leaf") {
+    Builder b;
+    auto t = b.Scan("t");
+    auto u = b.Scan("u");
+    b.Join(t, u);
+    b.plan.dynamic_filters.push_back({u, b.Id(u, 0), t, b.Id(t, 0), 0, I32(), 16, 0, false});
+    auto plan = b.Lower();
+
+    const Stage &t_stage = *LeafOf(*plan, "t");
+    const Stage &u_stage = *LeafOf(*plan, "u");
+    auto taps = Taps(u_stage);
+    CHECK(taps.size() == 1);
+    CHECK(taps[0]->column == 0);
+    CHECK(taps[0]->max_values == 16);
+    CHECK(u_stage.dynamic_filter_outputs == std::vector<uint32_t>{taps[0]->filter_id});
+    CHECK(t_stage.dynamic_filter_inputs.size() == 1);
+    CHECK(t_stage.dynamic_filter_inputs[0].filter_id == taps[0]->filter_id);
+    CHECK(t_stage.dynamic_filter_inputs[0].source_stage == u_stage.idx);
+    CHECK((t_stage.pipeline.dynamic_filter_probes == std::vector<DynamicFilterProbeSpec>{{taps[0]->filter_id, 0}}));
+}
+
+TEST_CASE("stages: filters with the same build node and parameters share one tap") {
+    Builder b;
+    auto t1 = b.Scan("t1");
+    auto t2 = b.Scan("t2");
+    auto u = b.Scan("u");
+    auto j1 = b.Join(t1, u);
+    auto j2 = b.Join(t2, u);
+    b.Join(j1, j2);
+    b.plan.dynamic_filters.push_back({u, b.Id(u, 0), t1, b.Id(t1, 0), 0, I32(), 16, 0, false});
+    b.plan.dynamic_filters.push_back({u, b.Id(u, 0), t2, b.Id(t2, 0), 0, I32(), 16, 0, false});
+    b.plan.dynamic_filters.push_back({u, b.Id(u, 0), t2, b.Id(t2, 0), 0, I32(), 0, 0, false}); // own tap
+    auto plan = b.Lower();
+
+    CHECK(Taps(*LeafOf(*plan, "u")).size() == 2);
+    const auto &in1 = LeafOf(*plan, "t1")->dynamic_filter_inputs;
+    const auto &in2 = LeafOf(*plan, "t2")->dynamic_filter_inputs;
+    CHECK(in1.size() == 1);
+    CHECK(in2.size() == 2);
+    CHECK(in1[0].filter_id == in2[0].filter_id);
+    CHECK(in2[1].filter_id != in2[0].filter_id);
+}
+
+int main() {
+    return plume_test::RunAll();
+}

@@ -21,15 +21,16 @@ using catalog::RemoteResolver;
 using catalog::ResolveAndRewriteSources;
 using catalog::SourceCatalog;
 
-Result<CompiledComposition> CompileQuery(duckdb::Connection &con, SourceCatalog &catalog, const std::string &sql,
-        const std::string &name, const ConverterConfig &config, size_t fetcher_threads) {
+Result<CompiledComposition> CompileQuery(duckdb::Connection &con, SourceCatalog &catalog, 
+        const std::string &sql, const std::string &name, const plan::PlannerConfig &config, 
+        size_t fetcher_threads) {
     TRY(std::string detected_sql, DetectFileSources(con, sql));
 
     RemoteResolver resolver(AutoFetcher(), fetcher_threads);
     TRY(std::string resolved_sql, ResolveAndRewriteSources(detected_sql, catalog, resolver));
 
     CompiledComposition out;
-    TRY(out.plan, BuildPhysicalPlan(con, resolved_sql, catalog, config));
+    TRY(out.plan, BuildPhysicalPlan(con, resolved_sql, config));
 
     struct PageIndexRequest {
         std::set<uint32_t> key_cols;
@@ -41,7 +42,7 @@ Result<CompiledComposition> CompileQuery(duckdb::Connection &con, SourceCatalog 
         if (!stage->IsLeaf() || !stage->PrunesByDynFilter()) {
             continue;
         }
-        auto &leaf = static_cast<LeafStage &>(*stage);
+        auto &leaf = static_cast<plan::LeafStage &>(*stage);
         if (leaf.data_source->type != catalog::DataSourceType::REMOTE_PARQUET) {
             continue;
         }

@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-namespace plume::parser {
+namespace plume::plan {
 
 enum class StageType {
     COMMON,
@@ -82,13 +82,11 @@ struct LeafStage : Stage {
 };
 
 struct PhysicalPlan {
-    std::vector<std::unique_ptr<Stage>> stages; // root has idx 0
+    std::vector<std::unique_ptr<Stage>> stages;
     Schema output_schema;
-    size_t root_idx;
-
-    const Stage &Root() const { return *stages[0]; }
+    size_t root_idx = 0;
 
     std::string ToString() const;
 };
 
-} // namespace plume::parser
+} // namespace plume::plan

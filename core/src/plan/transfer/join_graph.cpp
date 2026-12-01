@@ -1,35 +1,45 @@
-#include "plume/parser/transfer/join_graph.hpp"
+#include "plume/plan/transfer/join_graph.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <set>
 
-namespace plume::parser::transfer {
+namespace plume::plan::transfer {
 
 namespace {
 
 struct TracedKey {
     RelationColumn column;
-    bool exclusive;
+    bool exclusive; // every node down to the relation's top has a single consumer
 };
 
-std::optional<TracedKey> TraceKey(const RelationSet &relations, const PlanBuilder::SharedOpNode &input, uint32_t key,
-                                  const PlanBuilder::SharedOpNode &root) {
-    PlanBuilder::SharedOpNode cur = input;
-    uint32_t col = key;
+std::optional<TracedKey> TraceKey(const LogicalPlan &plan, const RelationSet &relations, NodeId input,
+                                  ColumnId key) {
+    const auto &consumers = plan.Consumers();
+    NodeId cur = input;
+    ColumnId col = key;
     bool exclusive = true;
     while (true) {
-        exclusive = exclusive && cur->consumers.size() == 1 && cur != root;
-        if (auto relation = relations.FindByTop(cur.get())) {
+        exclusive = exclusive && consumers[cur].size() == 1 && cur != plan.root;
+        if (auto relation = relations.FindByTop(cur)) {
             return TracedKey{relations.Canonical({*relation, col}), exclusive};
         }
-        auto step = PlanBuilder::TraceColumnStep(*cur, col);
+        auto step = plan.TraceStep(cur, col);
         if (!step) {
             return std::nullopt;
         }
         col = step->column;
-        cur = cur->sources[step->src_idx];
+        cur = plan[cur].inputs[step->input];
     }
+}
+
+// The distinct values of a scan column (if unknown its source's row count, or 0 if neither is known).
+double ScanColumnDomain(const LogicalPlan &plan, const ScanColumn &column) {
+    const auto &src = *plan[column.scan].scan->source;
+    if (column.file_column < src.col_stats.size() && src.col_stats[column.file_column].has_distinct) {
+        return static_cast<double>(src.col_stats[column.file_column].distinct_count);
+    }
+    return static_cast<double>(src.cardinality_total);
 }
 
 struct Selectivity {
@@ -66,19 +76,41 @@ inline bool Better(const Transfer &a, const Transfer &b) {
 
 } // namespace
 
-JoinGraph JoinGraph::Build(const RelationSet &relations, const std::vector<EquiJoin> &joins,
-                           const PlanBuilder::SharedOpNode &root) {
+bool DropsUnmatched(exec::JoinKind kind, size_t side) {
+    using K = exec::JoinKind;
+    switch (kind) {
+    case K::INNER:
+    case K::SEMI:
+    case K::RIGHT_SEMI:
+        return true;
+    case K::RIGHT:
+        return side == 0;
+    case K::LEFT:
+        return side == 1;
+    default:
+        // OUTER preserves both sides, ANTI/RIGHT_ANTI/MARK/SINGLE output depends on the misses.
+        return false;
+    }
+}
+
+JoinGraph JoinGraph::Build(const LogicalPlan &plan, const RelationSet &relations) {
     JoinGraph graph;
     std::vector<std::pair<RelationColumn, RelationColumn>> keys;
-    for (const EquiJoin &join : joins) {
+    for (NodeId n : plan.TopologicalOrder()) {
+        const Node &node = plan[n];
+        if (node.kind != NodeKind::JOIN) {
+            continue;
+        }
+        const auto &join = node.Op<exec::JoinTemplate>();
         for (size_t i = 0; i < join.left_keys.size(); i++) {
-            auto left = TraceKey(relations, join.left, join.left_keys[i], root);
-            auto right = TraceKey(relations, join.right, join.right_keys[i], root);
+            auto left = TraceKey(plan, relations, node.inputs[0], join.left_keys[i]);
+            auto right = TraceKey(plan, relations, node.inputs[1], join.right_keys[i]);
             if (!left || !right) {
                 continue;
             }
             keys.emplace_back(left->column, right->column);
-            if (join.keys_match_null[i] || left->column.relation == right->column.relation) {
+            const bool match_null = i < join.keys_match_null.size() && join.keys_match_null[i];
+            if (match_null || left->column.relation == right->column.relation) {
                 continue; // NULL keys match: a filter would wrongly reject them
             }
             if (DropsUnmatched(join.kind, 1) && right->exclusive) {
@@ -90,7 +122,7 @@ JoinGraph JoinGraph::Build(const RelationSet &relations, const std::vector<EquiJ
         }
     }
     graph.Close(relations.size());
-    graph.BuildKeyClasses(relations, keys);
+    graph.BuildKeyClasses(plan, relations, keys);
     return graph;
 }
 
@@ -132,7 +164,7 @@ void JoinGraph::Close(size_t num_relations) {
     }
 }
 
-void JoinGraph::BuildKeyClasses(const RelationSet &relations,
+void JoinGraph::BuildKeyClasses(const LogicalPlan &plan, const RelationSet &relations,
                                 const std::vector<std::pair<RelationColumn, RelationColumn>> &keys) {
     // Unlike the edges, every joined key pair counts: any join of two columns says they share a
     // domain, whether or not a filter may cross it.
@@ -152,8 +184,8 @@ void JoinGraph::BuildKeyClasses(const RelationSet &relations,
         while (!stack.empty()) {
             const RelationColumn cur = stack.back();
             stack.pop_back();
-            const auto leaf = relations.LeafColumnOf(cur);
-            members.push_back({cur, leaf ? static_cast<double>(LeafColumnDomain(*leaf)) : 0.0});
+            const auto scan_column = relations.ScanColumnOf(cur);
+            members.push_back({cur, scan_column ? ScanColumnDomain(plan, *scan_column) : 0.0});
             for (const auto &next : adjacent[cur]) {
                 if (key_class_.emplace(next, id).second) {
                     stack.push_back(next);
@@ -216,7 +248,7 @@ std::vector<Transfer> JoinGraph::ForwardPass(const RelationSet &relations, const
         std::vector<uint32_t> touched;
         for (const TransferEdge &edge : EdgesFrom(src)) {
             const uint32_t dst = edge.target.relation;
-            if (scheduled[dst] || !relations[dst].filterable || !relations.LeafColumnOf(edge.target)) {
+            if (scheduled[dst] || !relations[dst].filterable || !relations.ScanColumnOf(edge.target)) {
                 continue;
             }
             // Source and target share a class, hence a domain. It is only trusted if known apart
@@ -262,4 +294,4 @@ std::vector<Transfer> JoinGraph::ForwardPass(const RelationSet &relations, const
     return transfers;
 }
 
-} // namespace plume::parser::transfer
+} // namespace plume::plan::transfer

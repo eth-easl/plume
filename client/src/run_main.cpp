@@ -16,7 +16,7 @@ struct Args {
     std::string url = "http://localhost:8080";
     std::string results_prefix; // empty -> print to console
     uint32_t timeout_secs = 60;
-    plume::parser::ConverterConfig config;
+    plume::plan::PlannerConfig config;
     size_t fetcher_threads = 10;
 };
 

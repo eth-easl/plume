@@ -56,12 +56,18 @@ set(PLUME_CORE_COMPILE_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/src/dandelion/composition.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/parser/compile.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/parser/converter.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/parser/dynamic_filter_planning.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/parser/expression_translator.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/parser/physical_plan.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/parser/plan_builder.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/parser/transfer/join_graph.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/parser/transfer/relation.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/adaptive/adaptive_policy.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/dynamic_filter_candidates.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/exchange_planning.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/logical_plan.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/operator_refs.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/physical_plan.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/planner.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/share_subplans.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/stage_builder.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/transfer/join_graph.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/transfer/relation.cpp
 )
 
 set(PLUME_CORE_SOURCES ${PLUME_CORE_ENGINE_SOURCES})
