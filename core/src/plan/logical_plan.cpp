@@ -7,6 +7,9 @@
 #include "plume/execution/operators/projection.hpp"
 #include "plume/execution/operators/window.hpp"
 
+#include "duckdb/common/serializer/deserializer.hpp"
+#include "duckdb/common/serializer/serializer.hpp"
+
 #include <sstream>
 #include <unordered_set>
 
@@ -49,18 +52,19 @@ uint64_t CacheKey(NodeId node, ColumnId column) {
 
 const char *NodeKindName(NodeKind kind) {
     switch (kind) {
-    case NodeKind::SCAN:       return "SCAN";
-    case NodeKind::FILTER:     return "FILTER";
-    case NodeKind::PROJECTION: return "PROJECTION";
-    case NodeKind::AGGREGATE:  return "AGGREGATE";
-    case NodeKind::JOIN:       return "JOIN";
-    case NodeKind::WINDOW:     return "WINDOW";
-    case NodeKind::EXPAND:     return "EXPAND";
-    case NodeKind::SORT:       return "SORT";
-    case NodeKind::TOP_N:      return "TOP_N";
-    case NodeKind::LIMIT:      return "LIMIT";
-    case NodeKind::UNION:      return "UNION";
-    case NodeKind::EXCHANGE:   return "EXCHANGE";
+    case NodeKind::SCAN:         return "SCAN";
+    case NodeKind::FILTER:       return "FILTER";
+    case NodeKind::PROJECTION:   return "PROJECTION";
+    case NodeKind::AGGREGATE:    return "AGGREGATE";
+    case NodeKind::JOIN:         return "JOIN";
+    case NodeKind::WINDOW:       return "WINDOW";
+    case NodeKind::EXPAND:       return "EXPAND";
+    case NodeKind::SORT:         return "SORT";
+    case NodeKind::TOP_N:        return "TOP_N";
+    case NodeKind::LIMIT:        return "LIMIT";
+    case NodeKind::UNION:        return "UNION";
+    case NodeKind::MATERIALIZED: return "MATERIALIZED";
+    case NodeKind::EXCHANGE:     return "EXCHANGE";
     }
     return "?";
 }
@@ -131,7 +135,8 @@ NodeId LogicalPlan::Insert(Node node) {
 NodeId LogicalPlan::AddScan(std::shared_ptr<ScanSource> scan, const Schema &schema) {
     Node node;
     node.kind = NodeKind::SCAN;
-    node.scan = std::move(scan);
+    scan->id = next_scan_++;
+    node.data = std::move(scan);
     for (const auto &col : schema.columns) {
         node.columns.push_back({NewColumn(), col});
     }
@@ -204,7 +209,7 @@ Result<NodeId> LogicalPlan::AddOperator(NodeId input, std::shared_ptr<exec::Oper
     for (size_t i = 0; i < ids.size(); i++) {
         node.columns.push_back({ids[i], schema.columns[i]});
     }
-    node.op = std::move(op);
+    node.data = SharedOpTempl(std::move(op));
     return AddNode(std::move(node));
 }
 
@@ -241,7 +246,7 @@ Result<NodeId> LogicalPlan::AddJoin(NodeId left, NodeId right, std::shared_ptr<e
     for (size_t i = 0; i < ids.size(); i++) {
         node.columns.push_back({ids[i], schema.columns[i]});
     }
-    node.op = std::move(op);
+    node.data = SharedOpTempl(std::move(op));
     return AddNode(std::move(node));
 }
 
@@ -266,7 +271,7 @@ NodeId LogicalPlan::AddRename(NodeId input) {
         proj->projections.push_back(expr::ExprNode::Reference(c.id, c.info.type));
         node.columns.push_back({NewColumn(), c.info});
     }
-    node.op = std::move(proj);
+    node.data = SharedOpTempl(std::move(proj));
     return Insert(std::move(node));
 }
 
@@ -299,6 +304,34 @@ void LogicalPlan::ReplaceNode(NodeId old_node, NodeId new_node) {
         }
     }
     Invalidate();
+}
+
+void LogicalPlan::Overwrite(NodeId node, NodeId with) {
+    nodes_[node] = nodes_[with];
+    Invalidate();
+}
+
+void LogicalPlan::Materialize(NodeId node, MaterializedInput input) {
+    Node &n = nodes_[node];
+    n.kind = NodeKind::MATERIALIZED;
+    n.inputs.clear();
+    if (input.stats) {
+        n.estimated_rows = input.stats->rows;
+    }
+    n.data = std::move(input);
+    Invalidate();
+}
+
+Result<void> LogicalPlan::SetRuntimeStats(const std::string &set_name, RuntimeStats stats) {
+    for (Node &n : nodes_) {
+        if (n.kind == NodeKind::MATERIALIZED && n.AsMaterialized().set_ident == set_name) {
+            std::get<MaterializedInput>(n.data).stats = stats;
+            n.estimated_rows = stats.rows;
+            Invalidate();
+            return Ok();
+        }
+    }
+    return Error("LogicalPlan: no materialized set named '" + set_name + "'.", ErrorKind::InvalidInput);
 }
 
 const std::vector<NodeId> &LogicalPlan::TopologicalOrder() const {
@@ -388,7 +421,7 @@ std::optional<ScanColumn> LogicalPlan::TraceToScan(NodeId node, ColumnId column)
         if (n.kind == NodeKind::SCAN) {
             if (auto pos = n.PositionOf(col)) {
                 uint32_t file_column = *pos;
-                const auto &projection = n.scan->projection;
+                const auto &projection = n.AsScan().projection;
                 if (projection && !projection->empty()) {
                     file_column = projection->at(*pos);
                 }
@@ -415,7 +448,7 @@ std::string LogicalPlan::ToString() const {
         const Node &n = nodes_[id];
         out << "#" << id << " " << NodeKindName(n.kind);
         if (n.kind == NodeKind::SCAN) {
-            out << " " << n.scan->source->name;
+            out << " " << n.AsScan().source->name;
         }
         if (!n.inputs.empty()) {
             out << " <-";
@@ -429,7 +462,10 @@ std::string LogicalPlan::ToString() const {
         }
         out << "]";
         if (n.kind == NodeKind::EXCHANGE) {
-            out << " partitions=" << n.exchange.partitions;
+            out << " partitions=" << n.AsExchange().partitions;
+        }
+        if (n.kind == NodeKind::MATERIALIZED) {
+            out << " " << n.AsMaterialized().set_ident << " partitions=" << n.AsMaterialized().partitions;
         }
         if (n.estimated_rows) {
             out << " rows~" << *n.estimated_rows;
@@ -474,6 +510,164 @@ void LogicalPlan::ValidateCaches() const {
             consumers_[in].push_back(node);
         }
     }
+}
+
+//===----------------------------------------------------------------------===//
+// Serialization
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+template <class T>
+void WriteVector(duckdb::Serializer &s, duckdb::field_id_t id, const char *name, const std::vector<T> &v) {
+    s.WriteList(id, name, v.size(), [&](duckdb::Serializer::List &list, duckdb::idx_t i) { list.WriteElement(v[i]); });
+}
+
+template <class T>
+std::vector<T> ReadVector(duckdb::Deserializer &d, duckdb::field_id_t id, const char *name) {
+    std::vector<T> v;
+    d.ReadList(id, name, [&](duckdb::Deserializer::List &list, duckdb::idx_t) { v.push_back(list.ReadElement<T>()); });
+    return v;
+}
+
+void WriteScan(duckdb::Serializer &s, const ScanSource &scan) {
+    s.WriteProperty(100, "id", scan.id);
+    s.WriteProperty(101, "source", *scan.source);
+    s.WriteProperty(102, "has_projection", scan.projection != nullptr);
+    if (scan.projection) {
+        WriteVector(s, 103, "projection", *scan.projection);
+    }
+    s.WriteProperty(104, "has_filter", scan.pushed_filter != nullptr);
+    if (scan.pushed_filter) {
+        s.WriteProperty(105, "filter", *scan.pushed_filter);
+    }
+}
+
+std::shared_ptr<ScanSource> ReadScan(duckdb::Deserializer &d) {
+    auto scan = std::make_shared<ScanSource>();
+    scan->id = d.ReadProperty<uint32_t>(100, "id");
+    scan->source = std::make_shared<const SourceDescriptor>(d.ReadProperty<SourceDescriptor>(101, "source"));
+    if (d.ReadProperty<bool>(102, "has_projection")) {
+        scan->projection = std::make_shared<std::vector<uint32_t>>(ReadVector<uint32_t>(d, 103, "projection"));
+    }
+    if (d.ReadProperty<bool>(104, "has_filter")) {
+        scan->pushed_filter = std::make_shared<expr::ExprNode>(d.ReadProperty<expr::ExprNode>(105, "filter"));
+    }
+    return scan;
+}
+
+void WriteMaterialized(duckdb::Serializer &s, const MaterializedInput &m) {
+    s.WriteProperty(100, "set_name", m.set_ident);
+    WriteVector(s, 101, "keys", m.keys);
+    s.WriteProperty(102, "partitions", m.partitions);
+    s.WriteProperty(103, "has_stats", m.stats.has_value());
+    if (m.stats) {
+        s.WriteProperty(104, "rows", m.stats->rows);
+        s.WriteProperty(105, "bytes", m.stats->bytes);
+    }
+}
+
+MaterializedInput ReadMaterialized(duckdb::Deserializer &d) {
+    MaterializedInput m;
+    m.set_ident = d.ReadProperty<std::string>(100, "set_name");
+    m.keys = ReadVector<ColumnId>(d, 101, "keys");
+    m.partitions = d.ReadProperty<uint32_t>(102, "partitions");
+    if (d.ReadProperty<bool>(103, "has_stats")) {
+        RuntimeStats stats;
+        stats.rows = d.ReadProperty<uint64_t>(104, "rows");
+        stats.bytes = d.ReadProperty<uint64_t>(105, "bytes");
+        m.stats = stats;
+    }
+    return m;
+}
+
+} // namespace
+
+void LogicalPlan::Serialize(duckdb::Serializer &s) const {
+    const std::vector<NodeId> &order = TopologicalOrder();
+    std::unordered_map<NodeId, NodeId> renumbered;
+    for (NodeId n : order) {
+        renumbered.emplace(n, static_cast<NodeId>(renumbered.size()));
+    }
+    s.WriteList(100, "nodes", order.size(), [&](duckdb::Serializer::List &list, duckdb::idx_t i) {
+        const Node &n = nodes_[order[i]];
+        list.WriteObject([&](duckdb::Serializer &ns) {
+            std::vector<NodeId> inputs;
+            for (NodeId in : n.inputs) {
+                inputs.push_back(renumbered.at(in));
+            }
+            std::vector<ColumnId> ids;
+            std::vector<Column> infos;
+            for (const auto &c : n.columns) {
+                ids.push_back(c.id);
+                infos.push_back(c.info);
+            }
+            ns.WriteProperty(100, "kind", static_cast<uint8_t>(n.kind));
+            WriteVector(ns, 101, "inputs", inputs);
+            WriteVector(ns, 102, "column_ids", ids);
+            WriteVector(ns, 103, "columns", infos);
+            ns.WriteProperty(104, "has_estimate", n.estimated_rows.has_value());
+            ns.WriteProperty(105, "estimate", n.estimated_rows.value_or(0));
+            ns.WriteProperty(106, "has_op", n.HasOp());
+            if (n.HasOp()) {
+                ns.WriteObject(107, "op", [&](duckdb::Serializer &os) {
+                    os.WriteProperty(100, "type", static_cast<uint8_t>(n.Op().type));
+                    n.Op().Serialize(os);
+                });
+            }
+            if (n.kind == NodeKind::SCAN) {
+                ns.WriteObject(108, "scan", [&](duckdb::Serializer &os) { WriteScan(os, n.AsScan()); });
+            }
+            if (n.kind == NodeKind::MATERIALIZED) {
+                ns.WriteObject(109, "materialized", [&](duckdb::Serializer &os) { WriteMaterialized(os, n.AsMaterialized()); });
+            }
+        });
+    });
+    s.WriteProperty(101, "root", renumbered.at(root));
+    s.WriteProperty(102, "round", aqe_round);
+    s.WriteProperty(103, "next_column", next_column_);
+    s.WriteProperty(104, "next_scan", next_scan_);
+    s.WriteProperty(105, "name", name);
+}
+
+LogicalPlan LogicalPlan::Deserialize(duckdb::Deserializer &d) {
+    LogicalPlan plan;
+    d.ReadList(100, "nodes", [&](duckdb::Deserializer::List &list, duckdb::idx_t) {
+        list.ReadObject([&](duckdb::Deserializer &nd) {
+            Node n;
+            n.kind = static_cast<NodeKind>(nd.ReadProperty<uint8_t>(100, "kind"));
+            n.inputs = ReadVector<NodeId>(nd, 101, "inputs");
+            const auto ids = ReadVector<ColumnId>(nd, 102, "column_ids");
+            const auto infos = ReadVector<Column>(nd, 103, "columns");
+            for (size_t i = 0; i < ids.size() && i < infos.size(); i++) {
+                n.columns.push_back({ids[i], infos[i]});
+            }
+            const bool has_estimate = nd.ReadProperty<bool>(104, "has_estimate");
+            const auto estimate = nd.ReadProperty<uint64_t>(105, "estimate");
+            if (has_estimate) {
+                n.estimated_rows = estimate;
+            }
+            if (nd.ReadProperty<bool>(106, "has_op")) {
+                nd.ReadObject(107, "op", [&](duckdb::Deserializer &od) {
+                    const auto type = static_cast<exec::OpType>(od.ReadProperty<uint8_t>(100, "type"));
+                    n.data = exec::OperatorTemplate::DeserializeOperator(type, od);
+                });
+            }
+            if (n.kind == NodeKind::SCAN) {
+                nd.ReadObject(108, "scan", [&](duckdb::Deserializer &od) { n.data = ReadScan(od); });
+            }
+            if (n.kind == NodeKind::MATERIALIZED) {
+                nd.ReadObject(109, "materialized", [&](duckdb::Deserializer &od) { n.data = ReadMaterialized(od); });
+            }
+            plan.Insert(std::move(n));
+        });
+    });
+    plan.root = d.ReadProperty<NodeId>(101, "root");
+    plan.aqe_round = d.ReadProperty<uint32_t>(102, "round");
+    plan.next_column_ = d.ReadProperty<ColumnId>(103, "next_column");
+    plan.next_scan_ = d.ReadProperty<uint32_t>(104, "next_scan");
+    plan.name = d.ReadProperty<std::string>(105, "name");
+    return plan;
 }
 
 } // namespace plume::plan

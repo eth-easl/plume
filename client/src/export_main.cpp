@@ -52,6 +52,11 @@ plume::Result<Args> ParseArgs(int argc, char **argv) {
         } else if (arg == "--target-rows-per-split") {
             TRY(auto v, next("--target-rows-per-split"));
             a.config.target_rows_per_split = std::stoull(v);
+        } else if (arg == "--adaptive") {
+            a.config.adaptive = true;
+        } else if (arg == "--max-planning-rounds") {
+            TRY(auto v, next("--max-planning-rounds"));
+            a.config.max_planning_rounds = static_cast<uint32_t>(std::stoul(v));
         } else if (arg == "--max-region-size") {
             TRY(auto v, next("--max-region-size"));
             a.config.max_region_bytes = std::stoull(v);
@@ -95,7 +100,8 @@ plume::Result<int> RunMain(int argc, char **argv) {
         fprintf(stderr,
                 "usage: %s [sql] [--output PREFIX] [--no-pre-aggregate] [--no-projection-pushdown] "
                 "[--no-filter-pushdown] [--no-optimize-remote-fetching] [--max-splits N] "
-                "[--target-rows-per-split N] [--max-region-size N] [--fetcher-threads N] [--print-plan]\n"
+                "[--target-rows-per-split N] [--max-region-size N] [--fetcher-threads N] [--adaptive] "
+                "[--max-planning-rounds N] [--print-plan]\n"
                 "       (sql read from stdin if omitted)\n",
                 argv[0]);
         return 2;

@@ -64,6 +64,9 @@ private:
     Result<NodeId> BuildTopN(duckdb::LogicalTopN &top);
     Result<NodeId> BuildDistinct(duckdb::LogicalDistinct &distinct);
 
+    // A scan of `source`; scans of the same source share its descriptor.
+    std::shared_ptr<plan::ScanSource> NewScan(std::shared_ptr<catalog::DataSource> source);
+
     Result<NodeId> BuildGet(duckdb::LogicalGet &get);
     Result<NodeId> BuildChunkGet(duckdb::LogicalColumnDataGet &get);
     Result<NodeId> BuildEmptyResult(duckdb::LogicalEmptyResult &empty);
@@ -82,6 +85,7 @@ private:
     plan::LogicalPlan plan_;
 
     std::map<uint64_t, NodeId> cte_subs_;
+    std::map<const catalog::DataSource *, std::shared_ptr<const plan::SourceDescriptor>> descriptors_;
     std::vector<NodeId> delim_stack_;
     size_t num_empty_results_ = 0;
 };
@@ -93,5 +97,15 @@ Result<plan::LogicalPlan> BuildLogicalPlan(duckdb::Connection &con, const std::s
 // Builds a `LogicalPlan` (see `BuildLogicalPlan`) then statically plans it into a `PhysicalPlan`.
 Result<std::unique_ptr<plan::PhysicalPlan>> BuildPhysicalPlan(duckdb::Connection &con, 
     const std::string &sql, const plan::PlannerConfig &config = {});
+
+struct FirstRound {
+    plan::LogicalPlan remaining;
+    // Its output schema is the query's.
+    std::unique_ptr<plan::PhysicalPlan> plan;
+};
+
+// Builds a `LogicalPlan` (see `BuildLogicalPlan`) and plans its first round (`PlanNext`).
+Result<FirstRound> PlanFirstRound(duckdb::Connection &con, const std::string &sql,
+    const plan::PlannerConfig &config);
 
 } // namespace plume::parser

@@ -17,7 +17,7 @@ struct DynamicFilterCandidates {
 
 DynamicFilterCandidates FindDynamicFilterCandidates(const LogicalPlan &plan);
 
-// The candidates worth applying whose target scan is in `frontier` (indexed by NodeId).
+// The candidates worth applying whose target scan and build side are in `frontier` (per NodeId).
 std::vector<DynamicFilter> DecideDynamicFilters(const LogicalPlan &plan, const DynamicFilterCandidates &candidates,
                                                 const std::vector<bool> &frontier, const PlannerConfig &cfg);
 

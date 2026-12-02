@@ -1,6 +1,12 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
+
+namespace duckdb {
+class Serializer;
+class Deserializer;
+} // namespace duckdb
 
 namespace plume::plan {
 
@@ -41,6 +47,17 @@ struct PlannerConfig {
     uint64_t dynamic_filter_max_bloom_bytes = 4 << 20;
     // Upper limit on a chain of dynamic filters, each one's build side reading the next one's scan.
     uint32_t dynamic_filter_max_chain_depth = 2;
+
+    // Adaptive query execution.
+    bool adaptive = false;
+    // Upper limit on the planning rounds in AQE.
+    uint32_t max_planning_rounds = 16;
+    // The planning policy used in AQE.
+    std::string adaptive_policy = "scans_first";
+
+    // NOTE: Only serializes what may be used in later planning rounds.
+    void Serialize(duckdb::Serializer &s) const;
+    static PlannerConfig Deserialize(duckdb::Deserializer &d);
 };
 
 // The number of splits for `estimated_rows` rows.

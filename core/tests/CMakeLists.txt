@@ -24,6 +24,7 @@ plume_add_test(test_large_input        test_large_input.cpp)
 plume_add_test(test_streaming          test_streaming.cpp)
 plume_add_test(test_logical_plan       test_logical_plan.cpp)
 plume_add_test(test_transfer_graph     test_transfer_graph.cpp)
+plume_add_test(test_dsl                test_dsl.cpp)
 
 # Runner (runner.hpp/.cpp): the noexcept host-boundary entry point. No
 # production caller drives the host boundary this way (that lives in

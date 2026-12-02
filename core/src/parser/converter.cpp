@@ -492,6 +492,17 @@ Result<NodeId> Converter::BuildDistinct(duckdb::LogicalDistinct &distinct) {
     return plan_.AddOperator(cur, std::move(proj), input);
 }
 
+std::shared_ptr<plan::ScanSource> Converter::NewScan(std::shared_ptr<DataSource> source) {
+    auto &descriptor = descriptors_[source.get()];
+    if (!descriptor) {
+        descriptor = std::make_shared<const plan::SourceDescriptor>(catalog::Describe(*source));
+    }
+    auto scan = std::make_shared<plan::ScanSource>();
+    scan->source = descriptor;
+    scan->data_source = std::move(source);
+    return scan;
+}
+
 Result<NodeId> Converter::BuildGet(duckdb::LogicalGet &get) {
     auto table = get.GetTable();
     std::shared_ptr<DataSource> data_source = nullptr;
@@ -575,12 +586,10 @@ Result<NodeId> Converter::BuildGet(duckdb::LogicalGet &get) {
 
     NodeId cur;
     if (table) {
-        auto scan = std::make_shared<plan::ScanSource>();
-        scan->source = CreateTableSource(table->name.GetIdentifierName(), schema_scanned);
+        auto scan = NewScan(CreateTableSource(table->name.GetIdentifierName(), schema_scanned));
         cur = plan_.AddScan(std::move(scan), schema_scanned);
     } else if (data_source) {
-        auto scan = std::make_shared<plan::ScanSource>();
-        scan->source = data_source;
+        auto scan = NewScan(data_source);
         scan->pushed_filter = pushed_filter_pred;
         if (cfg_.projection_pushdown) {
             scan->projection = std::make_shared<std::vector<uint32_t>>();
@@ -665,10 +674,9 @@ Result<NodeId> Converter::BuildChunkGet(duckdb::LogicalColumnDataGet &get) {
         }
     }
 
-    auto scan = std::make_shared<plan::ScanSource>();
-    scan->source = CreateTableSource(table_name, schema);
-    scan->source->cardinality_total = static_cast<uint64_t>(num_rows);
-    return plan_.AddScan(std::move(scan), schema);
+    auto source = CreateTableSource(table_name, schema);
+    source->cardinality_total = static_cast<uint64_t>(num_rows);
+    return plan_.AddScan(NewScan(std::move(source)), schema);
 }
 
 Result<NodeId> Converter::BuildEmptyResult(duckdb::LogicalEmptyResult &empty) {
@@ -694,10 +702,9 @@ Result<NodeId> Converter::BuildEmptyResult(duckdb::LogicalEmptyResult &empty) {
         return Error("Failed to materialize EMPTY_RESULT table: " + create->GetError(), ErrorKind::RuntimeError);
     }
 
-    auto scan = std::make_shared<plan::ScanSource>();
-    scan->source = CreateTableSource(table_name, schema);
-    scan->source->cardinality_total = 0;
-    return plan_.AddScan(std::move(scan), schema);
+    auto source = CreateTableSource(table_name, schema);
+    source->cardinality_total = 0;
+    return plan_.AddScan(NewScan(std::move(source)), schema);
 }
 
 Result<NodeId> Converter::BuildJoin(NodeId left, NodeId right, duckdb::LogicalComparisonJoin &join,
@@ -1054,6 +1061,17 @@ Result<std::unique_ptr<plan::PhysicalPlan>> BuildPhysicalPlan(duckdb::Connection
     TRY(auto physical, plan::PlanStatically(std::move(logical), config));
     NameOutputColumns(*root, physical->output_schema);
     return physical;
+}
+
+Result<FirstRound> PlanFirstRound(duckdb::Connection &con, const std::string &sql, const plan::PlannerConfig &config) {
+    TRY(auto root, ExtractPlan(con, sql));
+    FirstRound first;
+    TRY(first.remaining, ConvertPlan(con, *root, config));
+    Schema result = first.remaining[first.remaining.root].OutputSchema();
+    NameOutputColumns(*root, result);
+    TRY(first.plan, plan::PlanNext(first.remaining, config));
+    first.plan->output_schema = std::move(result);
+    return first;
 }
 
 } // namespace plume::parser

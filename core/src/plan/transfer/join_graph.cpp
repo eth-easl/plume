@@ -35,11 +35,11 @@ std::optional<TracedKey> TraceKey(const LogicalPlan &plan, const RelationSet &re
 
 // The distinct values of a scan column (if unknown its source's row count, or 0 if neither is known).
 double ScanColumnDomain(const LogicalPlan &plan, const ScanColumn &column) {
-    const auto &src = *plan[column.scan].scan->source;
-    if (column.file_column < src.col_stats.size() && src.col_stats[column.file_column].has_distinct) {
-        return static_cast<double>(src.col_stats[column.file_column].distinct_count);
+    const auto &src = *plan[column.scan].AsScan().source;
+    if (column.file_column < src.distinct_counts.size() && src.distinct_counts[column.file_column]) {
+        return static_cast<double>(*src.distinct_counts[column.file_column]);
     }
-    return static_cast<double>(src.cardinality_total);
+    return static_cast<double>(src.cardinality);
 }
 
 struct Selectivity {

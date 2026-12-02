@@ -26,7 +26,7 @@ ubench::UbSourceKind MapKind(const Stage &stage) {
     if (!stage.IsLeaf()) {
         return ubench::UbSourceKind::STAGE_OUTPUT;
     }
-    switch (static_cast<const LeafStage &>(stage).data_source->type) {
+    switch (static_cast<const LeafStage &>(stage).scan->data_source->type) {
     case DataSourceType::LOCAL_TABLE:
         return ubench::UbSourceKind::TABLE_BLOCKS;
     case DataSourceType::REMOTE_CSV:
@@ -174,7 +174,7 @@ int main(int argc, char **argv) {
 
         if (stage->IsLeaf()) {
             const auto &leaf = static_cast<const LeafStage &>(*stage);
-            if (leaf.data_source->type == DataSourceType::LOCAL_TABLE) {
+            if (leaf.scan->data_source->type == DataSourceType::LOCAL_TABLE) {
                 const auto *blocks = next_set("table blocks", us.id);
                 if (!blocks) {
                     return 1;
@@ -182,7 +182,7 @@ int main(int argc, char **argv) {
                 for (const auto &blk : *blocks) {
                     us.table_blocks.push_back(FromDataItem(blk));
                 }
-            } else if (leaf.data_source->type == DataSourceType::REMOTE_PARQUET && leaf.PrunesByDynFilter()) {
+            } else if (leaf.scan->data_source->type == DataSourceType::REMOTE_PARQUET && leaf.PrunesByDynFilter()) {
                 // Prune-mode dynamic-filter parquet leaves consume 3 sets (cfg/footer/url)
                 // and are prepared server-side via plume_pq_prepare at invocation time --
                 // there's no precomputed region/chunk-info for ubench to replay yet.

@@ -42,9 +42,30 @@ set(PLUME_CORE_ENGINE_SOURCES
 )
 set(PLUME_CORE_ENGINE_SOURCES ${PLUME_CORE_ENGINE_SOURCES} PARENT_SCOPE)
 
+# The planner and the DSL writer (also built into the planner function).
+set(PLUME_CORE_PLAN_SOURCES
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/dandelion/composition.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/dandelion/dsl.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/dandelion/leaf_inputs.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/adaptive/adaptive_policy.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/config.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/dynamic_filter_candidates.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/exchange_planning.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/logical_plan.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/operator_refs.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/physical_plan.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/physical_plan_builder.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/planner.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/share_subplans.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/source_descriptor.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/transfer/join_graph.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/transfer/relation.cpp
+)
+
 # The SQL-compile layer.
 set(PLUME_CORE_COMPILE_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/src/catalog/catalog.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/catalog/composition_inputs.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/catalog/csv.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/catalog/data_fetcher.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/catalog/local.cpp
@@ -53,24 +74,12 @@ set(PLUME_CORE_COMPILE_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/src/catalog/remote_resolver.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/catalog/source_scan.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/dandelion/api.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/dandelion/composition.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/parser/compile.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/parser/converter.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/parser/expression_translator.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/adaptive/adaptive_policy.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/dynamic_filter_candidates.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/exchange_planning.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/logical_plan.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/operator_refs.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/physical_plan.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/planner.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/share_subplans.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/stage_builder.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/transfer/join_graph.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/transfer/relation.cpp
 )
 
-set(PLUME_CORE_SOURCES ${PLUME_CORE_ENGINE_SOURCES})
+set(PLUME_CORE_SOURCES ${PLUME_CORE_ENGINE_SOURCES} ${PLUME_CORE_PLAN_SOURCES})
 if(PLUME_WITH_COMPILE_LAYER)
   list(APPEND PLUME_CORE_SOURCES ${PLUME_CORE_COMPILE_SOURCES})
 endif()

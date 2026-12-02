@@ -1,8 +1,5 @@
 #include "plume/plan/dynamic_filter_candidates.hpp"
 
-#include "plume/catalog/catalog.hpp"
-#include "plume/catalog/parquet.hpp"
-#include "plume/parquet/prune.hpp"
 
 #include <algorithm>
 
@@ -13,12 +10,11 @@ namespace {
 // Whether the target column's row groups are clustered enough for a filter to prune them before
 // the fetch (pq_prepare).
 bool RowGroupsPrunable(const LogicalPlan &plan, const ScanColumn &target, const PlannerConfig &cfg) {
-    const auto &source = *plan[target.scan].scan->source;
-    if (source.type != catalog::DataSourceType::REMOTE_PARQUET) {
+    const auto &source = *plan[target.scan].AsScan().source;
+    if (source.type != SourceType::REMOTE_PARQUET || target.file_column >= source.row_group_coverage.size()) {
         return false;
     }
-    const auto &parquet = static_cast<const catalog::RemoteParquetDataSource &>(source);
-    const auto coverage = parquet::MeanRowGroupCoverage(parquet.metadata, target.file_column);
+    const auto coverage = source.row_group_coverage[target.file_column];
     return coverage && *coverage <= cfg.dynamic_filter_max_rowgroup_coverage;
 }
 
@@ -68,10 +64,10 @@ std::vector<DynamicFilter> DecideDynamicFilters(const LogicalPlan &plan, const D
     std::vector<DynamicFilter> filters;
     for (const auto &transfer : candidates.graph.ForwardPass(candidates.relations, options)) {
         const auto target = candidates.relations.ScanColumnOf(transfer.edge.target);
-        if (!target || !frontier[target->scan]) {
+        const NodeId build = candidates.relations[transfer.edge.source.relation].top;
+        if (!target || !frontier[target->scan] || !frontier[build]) {
             continue;
         }
-        const NodeId build = candidates.relations[transfer.edge.source.relation].top;
         filters.push_back(MakeDynamicFilter(plan, transfer, build, *target, cfg));
     }
     return filters;

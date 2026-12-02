@@ -1,11 +1,11 @@
 #pragma once
 
-#include "plume/catalog/catalog.hpp"
 #include "plume/common/result.hpp"
 #include "plume/common/types.hpp"
 #include "plume/execution/operator.hpp"
 #include "plume/execution/operators/join.hpp"
 #include "plume/expression/expression.hpp"
+#include "plume/plan/source_descriptor.hpp"
 
 #include <cstdint>
 #include <deque>
@@ -13,7 +13,17 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <variant>
 #include <vector>
+
+namespace duckdb {
+class Serializer;
+class Deserializer;
+} // namespace duckdb
+
+namespace plume::catalog {
+struct DataSource;
+} // namespace plume::catalog
 
 namespace plume::plan {
 
@@ -32,7 +42,8 @@ enum class NodeKind : uint8_t {
     TOP_N,
     LIMIT,
     UNION,
-    EXCHANGE, // only in a planning round's physical graph
+    MATERIALIZED, // the output of a subplan an earlier planning round executed
+    EXCHANGE,     // only in a planning round's physical graph
 };
 
 const char *NodeKindName(NodeKind kind);
@@ -47,7 +58,11 @@ struct OutputColumn {
 };
 
 struct ScanSource {
-    std::shared_ptr<catalog::DataSource> source;
+    // Unique within the plan (set by `AddScan`).
+    uint32_t id = 0;
+    std::shared_ptr<const SourceDescriptor> source;
+    // The catalog's source, on the client only (not serialized).
+    std::shared_ptr<catalog::DataSource> data_source;
     // The file column of every output column (nullptr => all file columns).
     std::shared_ptr<std::vector<uint32_t>> projection;
     // Filter over file columns, used for pruning.
@@ -61,20 +76,45 @@ struct Exchange {
     uint32_t partitions = 1;
 };
 
+// Exact statistics of an already executed stage.
+struct RuntimeStats {
+    uint64_t rows = 0;
+    uint64_t bytes = 0;
+};
+
+// A stage that has already been executed.
+struct MaterializedInput {
+    // The Dandelion set holding the rows.
+    std::string set_ident;
+    // Hash partitioning of the set by `keys` (columns of the node) into `partitions` parts.
+    std::vector<ColumnId> keys;
+    uint32_t partitions = 1;
+    // Known once the round writing the set has run.
+    std::optional<RuntimeStats> stats;
+};
+
+using SharedOpTempl = std::shared_ptr<exec::OperatorTemplate>;
+
 // A node in the `LogicalPlan` representing an operator or exchange.
 struct Node {
     NodeKind kind = NodeKind::PROJECTION;
     std::vector<NodeId> inputs;
     std::vector<OutputColumn> columns;
     std::optional<uint64_t> estimated_rows;
-    std::shared_ptr<exec::OperatorTemplate> op; // nullptr for SCAN, UNION and EXCHANGE
-    std::shared_ptr<ScanSource> scan;           // SCAN only
-    Exchange exchange;                          // EXCHANGE only
+    std::variant<std::monostate, SharedOpTempl, std::shared_ptr<ScanSource>, Exchange, MaterializedInput> data;
 
-    template <class T>
+    bool HasOp() const { return std::holds_alternative<SharedOpTempl>(data); }
+    const SharedOpTempl &OpPtr() const { return std::get<SharedOpTempl>(data); }
+    template <class T = exec::OperatorTemplate>
     const T &Op() const {
-        return static_cast<const T &>(*op);
+        return static_cast<const T &>(*OpPtr());
     }
+
+    const std::shared_ptr<ScanSource> &ScanPtr() const { return std::get<std::shared_ptr<ScanSource>>(data); }
+    const ScanSource &AsScan() const { return *ScanPtr(); }
+    const Exchange &AsExchange() const { return std::get<Exchange>(data); }
+    const MaterializedInput &AsMaterialized() const { return std::get<MaterializedInput>(data); }
+
     Schema OutputSchema() const;
     std::vector<ColumnId> ColumnIds() const;
     std::optional<uint32_t> PositionOf(ColumnId id) const;
@@ -116,6 +156,9 @@ struct ScanColumn {
 class LogicalPlan {
 public:
     NodeId root = 0;
+    // The query's name, which names its compositions.
+    std::string name;
+    uint32_t aqe_round = 0;
     std::vector<DynamicFilter> dynamic_filters;
 
 public:
@@ -137,6 +180,15 @@ public:
     // Redirects every use of `old_node` to `new_node`.
     void ReplaceNode(NodeId old_node, NodeId new_node);
 
+    // Makes `node` compute what `with` computes (same inputs, operator and columns).
+    void Overwrite(NodeId node, NodeId with);
+
+    // Replaces `node`'s subplan by its stored output, keeping its columns.
+    void Materialize(NodeId node, MaterializedInput input);
+
+    // Sets the stats of the materialized set `set_name`.
+    Result<void> SetRuntimeStats(const std::string &set_name, RuntimeStats stats);
+
     // The nodes reachable from the root, every node after its inputs.
     const std::vector<NodeId> &TopologicalOrder() const;
 
@@ -151,11 +203,17 @@ public:
     std::optional<ScanColumn> TraceToScan(NodeId node, ColumnId column) const;
 
     ColumnId NewColumn() { return next_column_++; }
+    bool Done() const { return root < nodes_.size() && nodes_[root].kind == NodeKind::MATERIALIZED; }
 
     const Node &operator[](NodeId id) const { return nodes_[id]; }
     size_t size() const { return nodes_.size(); }
 
     std::string ToString() const;
+
+    // Writes the nodes reachable from the root (renumbered), without the dynamic filters and the
+    // scans' catalog sources.
+    void Serialize(duckdb::Serializer &s) const;
+    static LogicalPlan Deserialize(duckdb::Deserializer &d);
 
 private:
     // Adds a node whose column ids are known to be unique.
@@ -165,6 +223,7 @@ private:
 
     std::deque<Node> nodes_;
     ColumnId next_column_ = 0;
+    uint32_t next_scan_ = 0;
 
     uint64_t version_ = 0;
     mutable uint64_t cache_version_ = UINT64_MAX;

@@ -1,8 +1,8 @@
 #pragma once
 
-#include "plume/catalog/catalog.hpp"
 #include "plume/common/types.hpp"
 #include "plume/execution/pipeline.hpp"
+#include "plume/plan/logical_plan.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -15,7 +15,8 @@ enum class StageType {
     COMMON,
     JOIN,
     LEAF,
-    UNION, // concatenates the outputs of all its input stages
+    UNION,        // concatenates the outputs of all its input stages
+    MATERIALIZED, // the stored output of an earlier planning round (runs nothing)
 };
 
 // A dynamic filter a stage consumes.
@@ -58,6 +59,7 @@ struct Stage {
     const bool LeadsWithJoin() const { return type == StageType::JOIN; }
     const bool IsLeaf() const { return type == StageType::LEAF; }
     bool IsUnion() const { return type == StageType::UNION; }
+    bool IsMaterialized() const { return type == StageType::MATERIALIZED; }
     bool ProducesDynFilter() const { return !dynamic_filter_outputs.empty(); }
     bool ConsumesDynFilter() const { return !dynamic_filter_inputs.empty(); }
     bool PrunesByDynFilter() const;
@@ -69,16 +71,18 @@ struct Stage {
 struct LeafStage : Stage {
     LeafStage(size_t idx) : Stage(StageType::LEAF, idx) {}
 
-    // Data source from the catalog.
-    std::shared_ptr<catalog::DataSource> data_source;
-
+    // The scan of the logical plan it reads.
+    std::shared_ptr<const ScanSource> scan;
     // How many partitions to parallelize the source parsing over.
     uint32_t source_splits = 1;
+};
 
-    // Projection pushdown (empty => no pushed projection).
-    std::shared_ptr<std::vector<uint32_t>> projection;
-    // Filter pushdown.
-    std::shared_ptr<expr::ExprNode> pushed_filter;
+struct MaterializedStage : Stage {
+    MaterializedStage(size_t idx, std::string set_name)
+        : Stage(StageType::MATERIALIZED, idx), set_name(std::move(set_name)) {}
+
+    // The set an earlier round's stage wrote.
+    std::string set_name;
 };
 
 struct PhysicalPlan {
@@ -86,6 +90,10 @@ struct PhysicalPlan {
     Schema output_schema;
     size_t root_idx = 0;
 
+    uint32_t aqe_round = 0;
+    std::vector<size_t> output_stages;
+
+    std::string OutputName(size_t stage) const;
     std::string ToString() const;
 };
 

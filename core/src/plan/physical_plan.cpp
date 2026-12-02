@@ -15,21 +15,9 @@
 
 namespace plume::plan {
 
-using catalog::DataSourceType;
-
 namespace {
 
 // --- name helpers ---
-
-// TODO: move to definition files
-static const char *DataSourceTypeName(DataSourceType k) {
-    switch (k) {
-    case DataSourceType::LOCAL_TABLE:    return "LOCAL_TABLE";
-    case DataSourceType::REMOTE_CSV:     return "CSV";
-    case DataSourceType::REMOTE_PARQUET: return "PARQUET";
-    }
-    return "?";
-}
 
 static const char *TypeIdName(TypeId id) {
     switch (id) {
@@ -322,6 +310,16 @@ static void PrintOperators(std::ostream &out, const exec::PipelineTemplate &pipe
 
 // --- tree stage printing ---
 
+static std::string StageKindName(const Stage &stage) {
+    if (stage.IsLeaf()) {
+        return SourceTypeName(static_cast<const LeafStage &>(stage).scan->source->type);
+    }
+    if (stage.IsMaterialized()) {
+        return "MATERIALIZED " + static_cast<const MaterializedStage &>(stage).set_name;
+    }
+    return "STAGE";
+}
+
 // Prints a stage and all its upstream stages recursively as a tree.
 //
 // `indent`  — the prefix inherited from the parent (determines the continuing
@@ -337,8 +335,7 @@ static void PrintStageTree(std::ostream &out, const PhysicalPlan &plan, size_t i
     // header line
     const std::string connector = indent.empty() ? "" : (is_last ? "└─ " : "├─ ");
     out << indent << connector << "Stage #" << idx << "  ["
-        << (stage.IsLeaf() ? DataSourceTypeName(static_cast<const LeafStage &>(stage).data_source->type) : "STAGE")
-        << "]";
+        << StageKindName(stage) << "]";
     if (!label.empty()) out << " " << label;
     if (stage.LeadsWithJoin()) out << "  (join)";
     if (stage.IsUnion()) out << "  (union)";
@@ -350,8 +347,8 @@ static void PrintStageTree(std::ostream &out, const PhysicalPlan &plan, size_t i
     // stage information (resolved from the leaf stage's data source)
     if (stage.IsLeaf()) {
         const auto &leaf = static_cast<const LeafStage &>(stage);
-        const auto &src = *leaf.data_source;
-        if (leaf.data_source->type == DataSourceType::LOCAL_TABLE) {
+        const auto &src = *leaf.scan->source;
+        if (src.type == SourceType::LOCAL_TABLE) {
             out << body_ident << "table:  " << src.name << std::endl;
         } else {
             out << body_ident << "path:   " << src.name << std::endl;
@@ -426,7 +423,7 @@ bool Stage::PrunesByDynFilter() const {
                        [](const DynamicFilterInput &in) { return in.prune; });
 }
 
-bool Stage::RunsOnEmptyInput(size_t input) const {
+bool Stage::RunsOnEmptyInput(size_t in_idx) const {
     for (const auto &op : pipeline.operators) {
         if (op->type == exec::OpType::AGGREGATE &&
             static_cast<const exec::AggregateTemplate &>(*op).group_keys.empty()) {
@@ -443,10 +440,10 @@ bool Stage::RunsOnEmptyInput(size_t input) const {
     case exec::JoinKind::ANTI:
     case exec::JoinKind::SINGLE:
     case exec::JoinKind::MARK:
-        return input == 1; // every probe row survives an empty build side
+        return in_idx == 1; // every probe row survives an empty build side
     case exec::JoinKind::RIGHT:
     case exec::JoinKind::RIGHT_ANTI:
-        return input == 0; // every build row survives an empty probe side
+        return in_idx == 0; // every build row survives an empty probe side
     default:
         return false;
     }
@@ -466,9 +463,7 @@ std::vector<uint32_t> Stage::DynFilterSourceStages(bool prune_only) const {
 
 std::string Stage::ToString() const {
     std::ostringstream out;
-    out << "Stage " << idx << "  ["
-        << (IsLeaf() ? DataSourceTypeName(static_cast<const LeafStage &>(*this).data_source->type) : "STAGE")
-        << "]";
+    out << "Stage " << idx << "  [" << StageKindName(*this) << "]";
     if (LeadsWithJoin()) out << "  (join)";
     if (IsUnion()) out << "  (union)";
     out << std::endl;
@@ -485,7 +480,7 @@ std::string Stage::ToString() const {
     }
     if (IsLeaf()) {
         auto &leaf = static_cast<const LeafStage &>(*this);
-        out << body << "source: " << leaf.data_source->name << std::endl;
+        out << body << "source: " << leaf.scan->source->name << std::endl;
     }
     for (const auto &in : dynamic_filter_inputs) {
         out << body << "dynamic filter " << in.filter_id << ": column " << in.scan_column << " (file column "
@@ -511,12 +506,34 @@ std::string Stage::ToString() const {
 // PhysicalPlan
 //===----------------------------------------------------------------------===//
 
+std::string PhysicalPlan::OutputName(size_t stage) const {
+    if (stages[stage]->IsMaterialized()) {
+        return static_cast<const MaterializedStage &>(*stages[stage]).set_name;
+    }
+    const std::string idx = std::to_string(stage);
+    return aqe_round == 0 ? "out_" + idx : "out_r" + std::to_string(aqe_round) + "_" + idx;
+}
+
 std::string PhysicalPlan::ToString() const {
     std::ostringstream out;
-    out << "PhysicalPlan root=" << root_idx << "  " << stages.size() << " stage"
-        << (stages.size() == 1 ? "" : "s") << std::endl;
-    out << "output: " << FormatSchema(output_schema) << std::endl << std::endl;
-    PrintStageTree(out, *this, root_idx, "", true);
+    out << "PhysicalPlan";
+    if (aqe_round > 0) {
+        out << " round=" << aqe_round;
+    }
+    if (output_stages.size() == 1 && output_stages[0] == root_idx) {
+        out << " root=" << root_idx;
+    } else {
+        out << " outputs=";
+        for (size_t i = 0; i < output_stages.size(); i++) {
+            out << (i ? "," : "") << output_stages[i];
+        }
+    }
+    out << "  " << stages.size() << " stage" << (stages.size() == 1 ? "" : "s") << std::endl;
+    out << "output: " << FormatSchema(output_schema) << std::endl;
+    for (size_t s : output_stages) {
+        out << std::endl;
+        PrintStageTree(out, *this, s, "", true);
+    }
     return out.str();
 }
 

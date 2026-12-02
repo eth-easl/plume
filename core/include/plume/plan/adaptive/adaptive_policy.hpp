@@ -1,20 +1,14 @@
 #pragma once
 
+#include "plume/common/result.hpp"
 #include "plume/plan/config.hpp"
 #include "plume/plan/logical_plan.hpp"
 
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace plume::plan {
-
-// State forwarded for each iteration of the policy.
-struct PlanningState {
-    const LogicalPlan &plan;
-    const std::vector<bool> &emitted; // per NodeId whether is already emitted
-    uint32_t round;
-    const PlannerConfig &config;
-};
 
 // Decides which part of the plan a planning round emits.
 class AdaptivePolicy {
@@ -24,14 +18,28 @@ public:
     // Unique name identifying the policy.
     virtual std::string Name() const = 0;
     // The nodes to emit this round.
-    virtual std::vector<NodeId> SelectFrontier(const PlanningState &state) const = 0;
+    virtual std::vector<NodeId> SelectFrontier(
+        const LogicalPlan &plan, const PlannerConfig &config) const = 0;
 };
 
 // Emits the whole plan in one round (static planning).
 class EmitAllPolicy : public AdaptivePolicy {
 public:
     std::string Name() const override { return "emit_all"; }
-    std::vector<NodeId> SelectFrontier(const PlanningState &state) const override;
+    std::vector<NodeId> SelectFrontier(
+        const LogicalPlan &plan, const PlannerConfig &config) const override;
 };
+
+// Emits one layer of blocking operators per round.
+// The first round emits the scans and the streaming operators over them, every later round the 
+// operators whose inputs are all materialized plus the streaming operators over them.
+class ScansFirstPolicy : public AdaptivePolicy {
+public:
+    std::string Name() const override { return "scans_first"; }
+    std::vector<NodeId> SelectFrontier(
+        const LogicalPlan &plan, const PlannerConfig &config) const override;
+};
+
+Result<std::unique_ptr<AdaptivePolicy>> MakeAdaptivePolicy(const std::string &name);
 
 } // namespace plume::plan

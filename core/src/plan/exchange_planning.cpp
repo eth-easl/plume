@@ -83,7 +83,8 @@ Column ComputedColumn(std::string name, ColumnType type) {
 
 class ExchangePlanner {
 public:
-    ExchangePlanner(LogicalPlan &graph, const PlannerConfig &cfg) : graph_(graph), cfg_(cfg) {}
+    ExchangePlanner(LogicalPlan &graph, const std::vector<NodeId> &outputs, const PlannerConfig &cfg)
+        : graph_(graph), outputs_(outputs.begin(), outputs.end()), cfg_(cfg) {}
 
     Result<void> Run() {
         const std::vector<NodeId> order = graph_.TopologicalOrder();
@@ -103,6 +104,29 @@ private:
     uint32_t Splits(uint64_t rows) const { return SplitCount(cfg_, rows); }
     uint64_t Rows(NodeId n) const { return graph_[n].estimated_rows.value_or(0); }
 
+    // The partitions of the materialized set `input` passes on unchanged, if the set is
+    // hash-partitioned by exactly `keys` (in order: the hash depends on it).
+    std::optional<uint32_t> MaterializedPartitions(NodeId input, std::vector<ColumnId> keys) const {
+        NodeId n = input;
+        while (graph_.IsRename(n)) {
+            const NodeId in = graph_[n].inputs[0];
+            for (auto &k : keys) {
+                const auto pos = graph_[n].PositionOf(k);
+                if (!pos) {
+                    return std::nullopt;
+                }
+                k = graph_[in].columns[*pos].id;
+            }
+            n = in;
+        }
+        const Node &node = graph_[n];
+        if (node.kind != NodeKind::MATERIALIZED || node.AsMaterialized().partitions <= 1 ||
+            node.AsMaterialized().keys != keys) {
+            return std::nullopt;
+        }
+        return node.AsMaterialized().partitions;
+    }
+
     // An exchange of `input`'s rows. Renames nothing else reads are folded into it, equal
     // exchanges are shared.
     Result<NodeId> AddExchange(NodeId input, std::vector<ColumnId> keys, uint32_t partitions) {
@@ -112,13 +136,13 @@ private:
         }
         const std::vector<OutputColumn> columns = graph_[input].columns;
         NodeId source = input;
-        while (graph_.IsRename(source) && graph_.Consumers()[source].size() <= 1) {
+        while (graph_.IsRename(source) && graph_.Consumers()[source].size() <= 1 && !outputs_.count(source)) {
             RetargetDynamicFilters(source);
             source = graph_[source].inputs[0];
         }
         for (NodeId e : exchanges_[source]) {
             const Node &x = graph_[e];
-            if (x.exchange.partitions == partitions && SameKeySet(x.exchange.keys, keys) &&
+            if (x.AsExchange().partitions == partitions && SameKeySet(x.AsExchange().keys, keys) &&
                 x.ColumnIds() == graph_[input].ColumnIds()) {
                 return e;
             }
@@ -128,7 +152,7 @@ private:
         node.inputs = {source};
         node.columns = columns;
         node.estimated_rows = graph_[input].estimated_rows;
-        node.exchange = Exchange{std::move(keys), partitions};
+        node.data = Exchange{std::move(keys), partitions};
         TRY(const NodeId e, graph_.AddNode(std::move(node)));
         exchanges_[source].push_back(e);
         return e;
@@ -161,7 +185,7 @@ private:
         const ColumnId key = graph_.NewColumn();
         proj->projections.push_back(expr::ExprNode::Constant(duckdb::Value::INTEGER(0), type));
         node.columns.push_back({key, ComputedColumn("__key" + std::to_string(node.columns.size()), type)});
-        node.op = std::move(proj);
+        node.data = SharedOpTempl(std::move(proj));
         TRY(const NodeId keyed, graph_.AddNode(std::move(node)));
         return std::make_pair(keyed, key);
     }
@@ -177,7 +201,7 @@ private:
         node.inputs = {input};
         node.columns = columns;
         node.estimated_rows = rows;
-        node.op = std::move(proj);
+        node.data = SharedOpTempl(std::move(proj));
         return graph_.AddNode(std::move(node));
     }
 
@@ -225,10 +249,13 @@ private:
         NodeId build;
         if (join.kind == exec::JoinKind::MARK) {
             // NULL-aware: every instance must see whether the build side holds a NULL key.
-            TRY(probe, AddExchange(left, join.left_keys, Splits(Rows(left))));
+            const uint32_t splits = MaterializedPartitions(left, join.left_keys).value_or(Splits(Rows(left)));
+            TRY(probe, AddExchange(left, join.left_keys, splits));
             TRY(build, AddExchange(right, {}, 1));
         } else {
-            const uint32_t splits = Splits(std::max(Rows(left), Rows(right)));
+            const uint32_t splits = MaterializedPartitions(left, join.left_keys)
+                                        .value_or(MaterializedPartitions(right, join.right_keys)
+                                                      .value_or(Splits(std::max(Rows(left), Rows(right)))));
             TRY(probe, AddExchange(left, join.left_keys, splits));
             TRY(build, AddExchange(right, join.right_keys, splits));
         }
@@ -291,10 +318,10 @@ private:
                 c.info = original.columns[*pos].info;
             }
         }
-        keyed.op = std::move(join);
+        keyed.data = SharedOpTempl(std::move(join));
         TRY(const NodeId keyed_join, graph_.AddNode(std::move(keyed)));
         TRY(const NodeId restored, Select(keyed_join, original.columns, original.estimated_rows));
-        graph_.ReplaceNode(j, restored);
+        graph_.Overwrite(j, restored);
         return Ok();
     }
 
@@ -373,17 +400,18 @@ private:
         for (NodeId source = input;; source = graph_[source].inputs[0]) {
             for (NodeId e : exchanges_[source]) {
                 const Node &x = graph_[e];
-                if (x.exchange.partitions <= 1 || x.exchange.keys.empty()) {
+                const Exchange &exchange = x.AsExchange();
+                if (exchange.partitions <= 1 || exchange.keys.empty()) {
                     continue;
                 }
                 // Renames keep positions: the exchange's keys as columns of `input`.
                 std::vector<ColumnId> keys;
-                for (ColumnId k : x.exchange.keys) {
+                for (ColumnId k : exchange.keys) {
                     keys.push_back(input_columns[*x.PositionOf(k)].id);
                 }
-                if (Distribution{x.exchange.partitions, {keys}}.HashedWithin(columns)) {
-                    TRY(auto exchange, AddExchange(input, std::move(keys), x.exchange.partitions));
-                    return std::optional<NodeId>(exchange);
+                if (Distribution{exchange.partitions, {keys}}.HashedWithin(columns)) {
+                    TRY(auto added, AddExchange(input, std::move(keys), exchange.partitions));
+                    return std::optional<NodeId>(added);
                 }
             }
             if (!graph_.IsRename(source)) {
@@ -479,14 +507,14 @@ private:
             }
         }
 
-        partial_node.op = std::move(partial);
+        partial_node.data = SharedOpTempl(std::move(partial));
         TRY(const NodeId partial_id, graph_.AddNode(std::move(partial_node)));
         const uint32_t splits = num_groups == 0 ? 1
                                 : original.estimated_rows ? Splits(*original.estimated_rows)
                                                           : cfg_.max_splits;
         TRY(const NodeId exchange, AddExchange(partial_id, exchange_keys, splits));
         final_node.inputs = {exchange};
-        final_node.op = std::move(final_agg);
+        final_node.data = SharedOpTempl(std::move(final_agg));
         TRY(NodeId last, graph_.AddNode(std::move(final_node)));
 
         if (needs_projection) {
@@ -503,10 +531,11 @@ private:
             finish.inputs = {last};
             finish.columns = original.columns;
             finish.estimated_rows = original.estimated_rows;
-            finish.op = std::move(proj);
+            finish.data = SharedOpTempl(std::move(proj));
             TRY(last, graph_.AddNode(std::move(finish)));
         }
-        graph_.ReplaceNode(a, last);
+        graph_.Overwrite(a, last);
+        distributions_.erase(a);
         return Ok();
     }
 
@@ -547,8 +576,13 @@ private:
         Distribution d;
         switch (node.kind) {
         case NodeKind::EXCHANGE:
-            if (node.exchange.partitions > 1 && !node.exchange.keys.empty()) {
-                d = {node.exchange.partitions, {node.exchange.keys}};
+            if (node.AsExchange().partitions > 1 && !node.AsExchange().keys.empty()) {
+                d = {node.AsExchange().partitions, {node.AsExchange().keys}};
+            }
+            break;
+        case NodeKind::MATERIALIZED:
+            if (node.AsMaterialized().partitions > 1 && !node.AsMaterialized().keys.empty()) {
+                d = {node.AsMaterialized().partitions, {node.AsMaterialized().keys}};
             }
             break;
         case NodeKind::SCAN:
@@ -624,6 +658,8 @@ private:
     }
 
     LogicalPlan &graph_;
+    // Round outputs: kept as nodes of their own, so renames among them aren't folded.
+    std::unordered_set<NodeId> outputs_;
     const PlannerConfig &cfg_;
     std::unordered_map<NodeId, std::vector<NodeId>> exchanges_;
     std::unordered_map<NodeId, Distribution> distributions_;
@@ -631,8 +667,11 @@ private:
 
 } // namespace
 
-Result<void> PlanExchanges(LogicalPlan &graph, const PlannerConfig &cfg) {
-    return ExchangePlanner(graph, cfg).Run();
+Result<LogicalPlan> PlanExchanges(const LogicalPlan &plan, const std::vector<NodeId> &outputs,
+        const PlannerConfig &cfg) {
+    LogicalPlan graph = plan;
+    TRYV(ExchangePlanner(graph, outputs, cfg).Run());
+    return graph;
 }
 
 } // namespace plume::plan

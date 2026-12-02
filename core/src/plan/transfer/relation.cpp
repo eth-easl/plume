@@ -1,6 +1,5 @@
 #include "plume/plan/transfer/relation.hpp"
 
-#include "plume/catalog/catalog.hpp"
 
 #include <limits>
 
@@ -52,9 +51,9 @@ RelationSet RelationSet::Discover(const LogicalPlan &plan) {
                 break;
             }
         }
-        const auto &source = *plan[scan].scan->source;
-        if (card == std::numeric_limits<double>::infinity() && source.cardinality_total > 0) {
-            card = static_cast<double>(source.cardinality_total);
+        const auto &source = *plan[scan].AsScan().source;
+        if (card == std::numeric_limits<double>::infinity() && source.cardinality > 0) {
+            card = static_cast<double>(source.cardinality);
         }
         Relation rel;
         rel.id = static_cast<uint32_t>(set.relations_.size());
@@ -62,7 +61,7 @@ RelationSet RelationSet::Discover(const LogicalPlan &plan) {
         rel.top = chain.back();
         rel.card = card;
         // A filter at a forked chain's scan would thin the other branches too.
-        rel.filterable = !forked && source.type == catalog::DataSourceType::REMOTE_PARQUET;
+        rel.filterable = !forked && source.type == SourceType::REMOTE_PARQUET;
         set.by_top_.emplace(rel.top, rel.id);
         set.relations_.push_back(rel);
     };

@@ -1,12 +1,14 @@
 #pragma once
 
 #include "plume/dandelion/api.hpp"
+#include "plume/plan/logical_plan.hpp"
 #include "plume/plan/physical_plan.hpp"
 
 #include "duckdb.hpp"
 
 #include <cstdint>
 #include <map>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -31,6 +33,12 @@ public:
     // absent from the map are materialized from `con_`.
     BlockSet Run(const plan::PhysicalPlan &plan, const std::unordered_map<size_t, BlockSet> &provided = {});
 
+    // Runs one planning round's plan. Its output stages are kept by set name, for the
+    // materialized stages of later rounds.
+    void RunRound(const plan::PhysicalPlan &plan);
+    // After RunRound(): the exact sizes of a stage's output.
+    plan::RuntimeStats StatsOf(size_t stage_idx) const;
+
     // After Run(): a stage's output keyed by partition.
     const PartitionedBlocks &StageOutput(size_t stage_idx) const { return stage_outputs_.at(stage_idx); }
     // After Run(): the dynamic filter items (output set 1) every invocation of a stage emitted.
@@ -40,6 +48,8 @@ private:
     duckdb::Connection &con_;
     const plan::PhysicalPlan *plan_ = nullptr;
     std::unordered_map<size_t, PartitionedBlocks> stage_outputs_;
+    // The stored outputs of earlier planning rounds by set name.
+    std::unordered_map<std::string, PartitionedBlocks> round_sets_;
     std::unordered_map<size_t, BlockSet> provided_table_blocks_;
     // Per producing stage: the dynamic filter items of all its invocations (ident = filter id).
     std::unordered_map<size_t, std::vector<dandelion::DataItem>> stage_dyn_filters_;

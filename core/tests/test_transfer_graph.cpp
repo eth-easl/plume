@@ -1,7 +1,5 @@
 #include "test_util.hpp"
 
-#include "plume/catalog/catalog.hpp"
-#include "plume/catalog/parquet.hpp"
 #include "plume/execution/operators/dynamic_filter.hpp"
 #include "plume/execution/operators/filter.hpp"
 #include "plume/execution/operators/join.hpp"
@@ -23,9 +21,6 @@ using namespace plume::exec;
 using namespace plume::expr;
 using duckdb::ExpressionType;
 using duckdb::Value;
-using plume::catalog::DataSource;
-using plume::catalog::DataSourceType;
-using plume::catalog::RemoteResolver;
 
 namespace {
 
@@ -35,25 +30,24 @@ ColumnType I32() { return {TypeId::INT32}; }
 Schema TwoColumns() { return Schema{{{"a", I32(), true}, {"b", I32(), true}}}; }
 
 // A remote parquet source without row group statistics (never prunable).
-struct FakeParquet : catalog::RemoteParquetDataSource {
-    FakeParquet(std::string n, uint64_t rows) {
-        name = std::move(n);
-        schema = TwoColumns();
-        cardinality_total = rows;
-        paths = {"fake://" + name + ".parquet"};
-        metadata.push_back({});
-    }
-    Result<void> Resolve(const RemoteResolver &) override { return Ok(); }
-};
+std::shared_ptr<const SourceDescriptor> FakeParquet(std::string name, uint64_t rows) {
+    auto source = std::make_shared<SourceDescriptor>();
+    source->type = SourceType::REMOTE_PARQUET;
+    source->paths = {"fake://" + name + ".parquet"};
+    source->name = std::move(name);
+    source->schema = TwoColumns();
+    source->cardinality = rows;
+    source->file_row_groups = {0};
+    return source;
+}
 
 // A local table: it may send filters but never receives them.
-struct FakeLocal : DataSource {
-    explicit FakeLocal(std::string n) : DataSource(DataSourceType::LOCAL_TABLE) {
-        name = std::move(n);
-        schema = TwoColumns();
-    }
-    Result<void> Resolve(const RemoteResolver &) override { return Ok(); }
-};
+std::shared_ptr<const SourceDescriptor> FakeLocal(std::string name) {
+    auto source = std::make_shared<SourceDescriptor>();
+    source->name = std::move(name);
+    source->schema = TwoColumns();
+    return source;
+}
 
 std::shared_ptr<FilterTemplate> EqFilter(int32_t k) {
     auto pred = ExprNode::Comparison(ExpressionType::COMPARE_EQUAL, ExprNode::Reference(1, I32()),
@@ -67,10 +61,10 @@ struct Graph {
     int32_t next_constant = 0;
 
     NodeId Parquet(const std::string &name, uint64_t rows, uint64_t estimate) {
-        return Scan(std::make_shared<FakeParquet>(name, rows), estimate);
+        return Scan(FakeParquet(name, rows), estimate);
     }
     NodeId Local(const std::string &name, uint64_t estimate) {
-        return Scan(std::make_shared<FakeLocal>(name), estimate);
+        return Scan(FakeLocal(name), estimate);
     }
     // A filter on column 1 (each a different constant).
     NodeId Filter(NodeId src, uint64_t estimate) {
@@ -95,7 +89,7 @@ struct Graph {
     }
 
 private:
-    NodeId Scan(std::shared_ptr<DataSource> source, uint64_t estimate) {
+    NodeId Scan(std::shared_ptr<const SourceDescriptor> source, uint64_t estimate) {
         auto scan = std::make_shared<ScanSource>();
         scan->source = std::move(source);
         return Estimated(plan.AddScan(std::move(scan), TwoColumns()), estimate);
@@ -372,7 +366,7 @@ TEST_CASE("transfer: a decided filter taps the source relation's top and links t
     auto plan = PlanStatically(g.plan, cfg).unwrap();
     const Stage *t_stage = nullptr;
     for (const auto &s : plan->stages) {
-        if (s->IsLeaf() && static_cast<const LeafStage &>(*s).data_source->name == "t") {
+        if (s->IsLeaf() && static_cast<const LeafStage &>(*s).scan->source->name == "t") {
             t_stage = s.get();
         }
     }

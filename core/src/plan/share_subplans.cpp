@@ -58,7 +58,7 @@ public:
 
 private:
     bool ShareableScan(NodeId n) const {
-        return cfg_.optimize_remote_fetching && plan_[n].scan->source->IsRemote();
+        return cfg_.optimize_remote_fetching && plan_[n].AsScan().source->IsRemote();
     }
 
     // The canonical id of a column `node` reads from one of its inputs.
@@ -81,8 +81,8 @@ private:
     }
 
     bool SameScan(const Node &a, const Node &b) const {
-        const auto &sa = *a.scan;
-        const auto &sb = *b.scan;
+        const auto &sa = a.AsScan();
+        const auto &sb = b.AsScan();
         const bool same_projection = sa.projection == sb.projection ||
                                      (sa.projection && sb.projection && *sa.projection == *sb.projection);
         const bool same_filter = sa.pushed_filter == sb.pushed_filter ||
@@ -93,14 +93,14 @@ private:
     Result<bool> SameOperator(NodeId a, NodeId b) const {
         const Node &na = plan_[a];
         const Node &nb = plan_[b];
-        if (!na.op || !nb.op) {
-            return !na.op && !nb.op;
+        if (!na.HasOp() || !nb.HasOp()) {
+            return !na.HasOp() && !nb.HasOp();
         }
         auto canonical = [this](NodeId node) {
             return [this, node](uint32_t id) { return CanonicalInputColumn(node, id); };
         };
-        TRY(auto ca, MappedCopy(*na.op, canonical(a), canonical(a), canonical(a)));
-        TRY(auto cb, MappedCopy(*nb.op, canonical(b), canonical(b), canonical(b)));
+        TRY(auto ca, MappedCopy(na.Op(), canonical(a), canonical(a), canonical(a)));
+        TRY(auto cb, MappedCopy(nb.Op(), canonical(b), canonical(b), canonical(b)));
         return ca->Equals(*cb);
     }
 
@@ -158,7 +158,7 @@ private:
         for (const auto &c : plan_[kept].columns) {
             proj->projections.push_back(expr::ExprNode::Reference(c.id, c.info.type));
         }
-        rename.op = std::move(proj);
+        rename.data = SharedOpTempl(std::move(proj));
         TRY(auto renamed, plan_.AddNode(std::move(rename)));
         plan_.ReplaceNode(duplicate, renamed);
         return Ok();

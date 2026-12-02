@@ -27,6 +27,11 @@ void SetInput(size_t set_idx, std::vector<DataBuffer> buffers);
 void SetInput(size_t set_idx, std::vector<abi::InputItem> items);
 void AddInput(size_t set_idx, DataBuffer buffer, std::string ident = std::string(), size_t key = 0);
 
+// The metadata a metafunction reads via abi::GetSetMetadataInputs.
+void SetMetadataInputs(std::vector<abi::SetMetadata> sets);
+// What a metafunction wrote via abi::AddMetaOutput.
+const std::string &MetaOutput();
+
 // Inspect what the function wrote via abi::AddOutput.
 const std::vector<Output> &Outputs();
 std::vector<const Output *> OutputsForSet(size_t set_idx);

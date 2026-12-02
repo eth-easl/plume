@@ -3,6 +3,7 @@
 #include "plume/catalog/remote_resolver.hpp"
 #include "plume/common/result.hpp"
 #include "plume/common/types.hpp"
+#include "plume/plan/source_descriptor.hpp"
 
 #include "duckdb/common/types/value.hpp"
 
@@ -77,6 +78,9 @@ protected:
 private:
     bool resolve_queued_ = false;
 };
+
+// What planning needs to know about `source`.
+plan::SourceDescriptor Describe(const DataSource &source);
 
 class SourceCatalog {
 public:

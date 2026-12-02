@@ -38,20 +38,36 @@ ReferenceMap PositionsIn(const Node &node) {
     return [&node](uint32_t id) -> Result<uint32_t> {
         auto pos = node.PositionOf(id);
         if (!pos) {
-            return Error("BuildStages: an operator references a column its input lacks.", ErrorKind::InvalidInput);
+            return Error("ToPhysicalPlan: an operator references a column its input lacks.", ErrorKind::InvalidInput);
         }
         return *pos;
     };
 }
 
-class StageBuilder {
+class PhysicalPlanBuilder {
 public:
-    StageBuilder(const LogicalPlan &graph, const PlannerConfig &cfg) : graph_(graph), cfg_(cfg) { GroupTaps(); }
+    PhysicalPlanBuilder(const LogicalPlan &exchanged, uint32_t round, const PlannerConfig &cfg)
+        : exchanged_(exchanged), cfg_(cfg) {
+        physical_->aqe_round = round;
+        GroupTaps();
+    }
 
-    Result<std::unique_ptr<PhysicalPlan>> Build() {
-        TRY(plan_->root_idx, Lower(graph_.root));
-        plan_->output_schema = graph_[graph_.root].OutputSchema();
-        return std::move(plan_);
+    Result<std::unique_ptr<PhysicalPlan>> Build(const std::vector<NodeId> &outputs) {
+        for (NodeId out : outputs) {
+            TRYV(Lower(out));
+        }
+        // Splits are chosen once every output's subplan is lowered, so we know who reads what.
+        for (NodeId node : outputs) {
+            if (node == exchanged_.root) {
+                physical_->root_idx = stage_of_.at(node);
+                physical_->output_schema = exchanged_[node].OutputSchema();
+                physical_->output_stages.push_back(physical_->root_idx);
+            } else {
+                TRY(const size_t stage, SplitForLaterRounds(node));
+                physical_->output_stages.push_back(stage);
+            }
+        }
+        return std::move(physical_);
     }
 
 private:
@@ -66,7 +82,7 @@ private:
     };
 
     void GroupTaps() {
-        const auto &filters = graph_.dynamic_filters;
+        const auto &filters = exchanged_.dynamic_filters;
         for (size_t i = 0; i < filters.size(); i++) {
             const auto &f = filters[i];
             auto shared = std::find_if(taps_.begin(), taps_.end(), [&](const Tap &t) {
@@ -81,38 +97,49 @@ private:
         }
     }
 
-    Stage &StageAt(size_t idx) { return *plan_->stages[idx]; }
+    Stage &StageAt(size_t idx) { return *physical_->stages[idx]; }
 
     size_t NewStage(StageType type, Schema input_schema) {
-        const size_t idx = plan_->stages.size();
+        const size_t idx = physical_->stages.size();
         auto stage = std::make_unique<Stage>(type, idx);
         stage->pipeline.input_schema = std::move(input_schema);
-        plan_->stages.push_back(std::move(stage));
+        physical_->stages.push_back(std::move(stage));
         split_assigned_.push_back(false);
         return idx;
     }
 
     size_t NewLeafStage(const Node &scan) {
-        const size_t idx = plan_->stages.size();
+        const size_t idx = physical_->stages.size();
         auto stage = std::make_unique<LeafStage>(idx);
-        stage->data_source = scan.scan->source;
-        stage->projection = scan.scan->projection;
-        stage->pushed_filter = scan.scan->pushed_filter;
-        stage->source_splits = SplitCount(cfg_, scan.scan->source->cardinality_total);
+        const ScanSource &source = scan.AsScan();
+        stage->scan = scan.ScanPtr();
+        stage->source_splits = SplitCount(cfg_, source.source->cardinality);
         stage->pipeline.input_schema = scan.OutputSchema();
-        plan_->stages.push_back(std::move(stage));
+        physical_->stages.push_back(std::move(stage));
         split_assigned_.push_back(false);
         return idx;
     }
 
-    // A stage passing `source`'s output on, split by `exchange`.
-    size_t PassThroughStage(size_t source, NodeId exchange, bool copy) {
+    // Stands for the set an earlier round stored; already split as it was written.
+    size_t NewMaterializedStage(const Node &node) {
+        const size_t idx = physical_->stages.size();
+        const MaterializedInput &m = node.AsMaterialized();
+        auto stage = std::make_unique<MaterializedStage>(idx, m.set_ident);
+        stage->pipeline.input_schema = node.OutputSchema();
+        stage->pipeline.output_split = SplitOver(node, m.keys, m.partitions);
+        physical_->stages.push_back(std::move(stage));
+        split_assigned_.push_back(true);
+        return idx;
+    }
+
+    // A stage passing `source`'s output on, split by `split`.
+    size_t PassThroughStage(size_t source, const exec::OutputSplit &split, bool copy) {
         const Schema schema = StageAt(source).output_schema;
         const size_t idx = NewStage(StageType::COMMON, schema);
         Stage &stage = StageAt(idx);
         stage.input_stages = {source};
         stage.output_schema = schema;
-        stage.pipeline.output_split = SplitOf(exchange);
+        stage.pipeline.output_split = split;
         if (copy) {
             stage.pipeline.operators.push_back(Identity(schema));
         }
@@ -120,17 +147,68 @@ private:
         return idx;
     }
 
-    exec::OutputSplit SplitOf(NodeId exchange) const {
-        const Node &x = graph_[exchange];
-        if (x.exchange.partitions <= 1) {
+    // A split of `node`'s output by `keys` (columns of `node`).
+    static exec::OutputSplit SplitOver(const Node &node, const std::vector<ColumnId> &keys, uint32_t partitions) {
+        if (partitions <= 1) {
             return exec::OutputSplit{};
         }
         exec::OutputSplit split;
-        split.partitions = x.exchange.partitions;
-        for (ColumnId k : x.exchange.keys) {
-            split.key_columns.push_back(*x.PositionOf(k));
+        split.partitions = partitions;
+        for (ColumnId k : keys) {
+            split.key_columns.push_back(*node.PositionOf(k));
         }
         return split;
+    }
+
+    exec::OutputSplit SplitOf(NodeId exchange) const {
+        const Node &x = exchanged_[exchange];
+        return SplitOver(x, x.AsExchange().keys, x.AsExchange().partitions);
+    }
+
+    // The stage carrying `producer`'s output split by `split`.
+    size_t ApplySplit(size_t producer, const exec::OutputSplit &split) {
+        if (!split_assigned_[producer]) {
+            StageAt(producer).pipeline.output_split = split;
+            split_assigned_[producer] = true;
+            return producer;
+        }
+        if (SameSplit(StageAt(producer).pipeline.output_split, split)) {
+            return producer;
+        }
+        return PassThroughStage(producer, split, /*copy=*/false);
+    }
+
+    // The stage holding `node`'s output for later rounds, split by an exchange they read it
+    // through (directly, or past a partial aggregate or key projection of this round's graph).
+    Result<size_t> SplitForLaterRounds(NodeId node) {
+        const size_t producer = stage_of_.at(node);
+        auto unlowered = [this](NodeId n) { return stage_of_.count(n) == 0; };
+        for (NodeId c : exchanged_.Consumers()[node]) {
+            if (exchanged_[c].kind != NodeKind::EXCHANGE) {
+                continue;
+            }
+            const auto &readers = exchanged_.Consumers()[c];
+            if (std::any_of(readers.begin(), readers.end(), unlowered)) {
+                return SourceOf(c);
+            }
+        }
+        for (NodeId c : exchanged_.Consumers()[node]) {
+            if (exchanged_[c].kind == NodeKind::EXCHANGE || !unlowered(c)) {
+                continue;
+            }
+            for (NodeId x : exchanged_.Consumers()[c]) {
+                if (exchanged_[x].kind != NodeKind::EXCHANGE) {
+                    continue;
+                }
+                const Exchange &exchange = exchanged_[x].AsExchange();
+                const bool passed_through = std::all_of(exchange.keys.begin(), exchange.keys.end(),
+                                                        [&](ColumnId k) { return exchanged_[node].Outputs(k); });
+                if (passed_through) {
+                    return ApplySplit(producer, SplitOver(exchanged_[node], exchange.keys, exchange.partitions));
+                }
+            }
+        }
+        return producer;
     }
 
     // The stage whose output carries the exchange's split.
@@ -138,25 +216,18 @@ private:
         if (auto it = source_of_.find(exchange); it != source_of_.end()) {
             return it->second;
         }
-        TRY(const size_t producer, Lower(graph_[exchange].inputs[0]));
-        const exec::OutputSplit split = SplitOf(exchange);
-        size_t source = producer;
-        if (!split_assigned_[producer]) {
-            StageAt(producer).pipeline.output_split = split;
-            split_assigned_[producer] = true;
-        } else if (!SameSplit(StageAt(producer).pipeline.output_split, split)) {
-            source = PassThroughStage(producer, exchange, /*copy=*/false);
-        }
+        TRY(const size_t producer, Lower(exchanged_[exchange].inputs[0]));
+        const size_t source = ApplySplit(producer, SplitOf(exchange));
         source_of_.emplace(exchange, source);
         return source;
     }
 
     Result<std::shared_ptr<exec::OperatorTemplate>> LowerOperator(const Node &node) const {
-        const Node &left = graph_[node.inputs[0]];
+        const Node &left = exchanged_[node.inputs[0]];
         if (node.kind != NodeKind::JOIN) {
-            return MappedCopy(*node.op, PositionsIn(left));
+            return MappedCopy(node.Op(), PositionsIn(left));
         }
-        const Node &right = graph_[node.inputs[1]];
+        const Node &right = exchanged_[node.inputs[1]];
         const auto left_size = static_cast<uint32_t>(left.columns.size());
         auto combined = [&](uint32_t id) -> Result<uint32_t> {
             if (auto pos = left.PositionOf(id)) {
@@ -165,7 +236,7 @@ private:
             TRY(const uint32_t pos, PositionsIn(right)(id));
             return left_size + pos;
         };
-        TRY(auto lowered, MappedCopy(*node.op, PositionsIn(left), PositionsIn(right), combined));
+        TRY(auto lowered, MappedCopy(node.Op(), PositionsIn(left), PositionsIn(right), combined));
         auto join = std::static_pointer_cast<exec::JoinTemplate>(std::move(lowered));
         join->right_schema = right.OutputSchema();
         return join;
@@ -175,11 +246,14 @@ private:
         if (auto it = stage_of_.find(n); it != stage_of_.end()) {
             return it->second;
         }
-        const Node &node = graph_[n];
+        const Node &node = exchanged_[n];
         size_t s = 0;
         switch (node.kind) {
         case NodeKind::SCAN:
             s = NewLeafStage(node);
+            break;
+        case NodeKind::MATERIALIZED:
+            s = NewMaterializedStage(node);
             break;
         case NodeKind::UNION: {
             std::vector<size_t> inputs;
@@ -188,7 +262,7 @@ private:
                 TRY(size_t source, SourceOf(in));
                 if (!seen.insert(in).second) {
                     // A set can't be bound twice: a repeated input is copied by a stage of its own.
-                    source = PassThroughStage(source, in, /*copy=*/true);
+                    source = PassThroughStage(source, SplitOf(in), /*copy=*/true);
                 }
                 inputs.push_back(source);
             }
@@ -202,22 +276,27 @@ private:
             TRY(const size_t probe, SourceOf(node.inputs[0]));
             TRY(const size_t build, SourceOf(node.inputs[1]));
             TRY(auto join, LowerOperator(node));
-            s = NewStage(StageType::JOIN, graph_[node.inputs[0]].OutputSchema());
+            s = NewStage(StageType::JOIN, exchanged_[node.inputs[0]].OutputSchema());
             StageAt(s).input_stages = {probe, build};
             StageAt(s).pipeline.operators.push_back(std::move(join));
             break;
         }
         case NodeKind::EXCHANGE:
-            return Error("BuildStages: an exchange is not a stage.", ErrorKind::InvalidInput);
+            return Error("ToPhysicalPlan: an exchange is not a stage.", ErrorKind::InvalidInput);
         default: {
             const NodeId in = node.inputs[0];
-            if (graph_[in].kind == NodeKind::EXCHANGE) {
-                TRY(const size_t source, SourceOf(in));
-                s = NewStage(StageType::COMMON, graph_[in].OutputSchema());
+            if (exchanged_[in].kind == NodeKind::EXCHANGE || exchanged_[in].kind == NodeKind::MATERIALIZED) {
+                size_t source;
+                if (exchanged_[in].kind == NodeKind::EXCHANGE) {
+                    TRY(source, SourceOf(in));
+                } else {
+                    TRY(source, Lower(in));
+                }
+                s = NewStage(StageType::COMMON, exchanged_[in].OutputSchema());
                 StageAt(s).input_stages = {source};
             } else {
-                if (graph_.Consumers()[in].size() != 1) {
-                    return Error("BuildStages: a shared node is read without an exchange.", ErrorKind::InvalidInput);
+                if (exchanged_.Consumers()[in].size() != 1) {
+                    return Error("ToPhysicalPlan: a shared node is read without an exchange.", ErrorKind::InvalidInput);
                 }
                 TRY(s, Lower(in));
             }
@@ -238,15 +317,15 @@ private:
             if (tap.build != node) {
                 continue;
             }
-            const uint32_t column = *graph_[node].PositionOf(tap.column);
+            const uint32_t column = *exchanged_[node].PositionOf(tap.column);
             StageAt(stage).pipeline.operators.push_back(std::make_shared<exec::DynamicFilterBuildTemplate>(
                 column, tap.key_type, tap.max_values, tap.bloom_bits, t));
             StageAt(stage).dynamic_filter_outputs.push_back(t);
 
             for (size_t i : tap.filters) {
-                const DynamicFilter &f = graph_.dynamic_filters[i];
+                const DynamicFilter &f = exchanged_.dynamic_filters[i];
                 TRY(const size_t consumer, Lower(f.target));
-                const uint32_t scan_column = *graph_[f.target].PositionOf(f.target_column);
+                const uint32_t scan_column = *exchanged_[f.target].PositionOf(f.target_column);
                 Stage &target = StageAt(consumer);
                 target.dynamic_filter_inputs.push_back(DynamicFilterInput{
                     t, static_cast<uint32_t>(stage), scan_column, f.target_file_column, f.prune});
@@ -260,9 +339,9 @@ private:
         return Ok();
     }
 
-    const LogicalPlan &graph_;
+    const LogicalPlan &exchanged_;
     const PlannerConfig &cfg_;
-    std::unique_ptr<PhysicalPlan> plan_ = std::make_unique<PhysicalPlan>();
+    std::unique_ptr<PhysicalPlan> physical_ = std::make_unique<PhysicalPlan>();
     std::vector<Tap> taps_;
     std::unordered_map<NodeId, size_t> stage_of_;
     std::unordered_map<NodeId, size_t> source_of_;
@@ -271,8 +350,9 @@ private:
 
 } // namespace
 
-Result<std::unique_ptr<PhysicalPlan>> BuildStages(const LogicalPlan &graph, const PlannerConfig &cfg) {
-    return StageBuilder(graph, cfg).Build();
+Result<std::unique_ptr<PhysicalPlan>> ToPhysicalPlan(const LogicalPlan &exchanged, const std::vector<NodeId> &outputs,
+        uint32_t round, const PlannerConfig &cfg) {
+    return PhysicalPlanBuilder(exchanged, round, cfg).Build(outputs);
 }
 
 } // namespace plume::plan

@@ -228,6 +228,15 @@ void AddOutput(const std::string &ident, size_t set_idx, DataBuffer buffer, size
     }
 }
 
+Result<std::vector<SetMetadata>> GetSetMetadataInputs() {
+    return Error("Set metadata inputs are not supported outside Dandelion.", ErrorKind::NotImplemented);
+}
+
+void AddMetaOutput(DataBuffer buffer) {
+    std::ofstream out_file("meta.dwf", std::ios::out | std::ios::binary | std::ios::trunc);
+    out_file.write((char *)buffer.data(), static_cast<std::streamsize>(buffer.size()));
+}
+
 } // namespace plume::abi
 
 //===----------------------------------------------------------------------===//

@@ -1,6 +1,5 @@
 #include "test_util.hpp"
 
-#include "plume/catalog/catalog.hpp"
 #include "plume/execution/operators/aggregate.hpp"
 #include "plume/execution/operators/dynamic_filter.hpp"
 #include "plume/execution/operators/filter.hpp"
@@ -20,9 +19,6 @@ using namespace plume::exec;
 using namespace plume::expr;
 using duckdb::ExpressionType;
 using duckdb::Value;
-using plume::catalog::DataSource;
-using plume::catalog::DataSourceType;
-using plume::catalog::RemoteResolver;
 
 namespace {
 
@@ -31,14 +27,14 @@ ColumnType I64() { return {TypeId::INT64}; }
 
 Schema TwoColumns() { return Schema{{{"a", I32(), true}, {"b", I32(), true}}}; }
 
-struct FakeRemoteSource : DataSource {
-    explicit FakeRemoteSource(std::string n) : DataSource(DataSourceType::REMOTE_PARQUET) {
-        name = std::move(n);
-        schema = TwoColumns();
-        cardinality_total = 100;
-    }
-    Result<void> Resolve(const RemoteResolver &) override { return Ok(); }
-};
+std::shared_ptr<const SourceDescriptor> FakeRemoteSource(std::string name) {
+    auto source = std::make_shared<SourceDescriptor>();
+    source->type = SourceType::REMOTE_PARQUET;
+    source->name = std::move(name);
+    source->schema = TwoColumns();
+    source->cardinality = 100;
+    return source;
+}
 
 std::shared_ptr<FilterTemplate> EqFilter(uint32_t column, int32_t k) {
     auto pred = ExprNode::Comparison(ExpressionType::COMPARE_EQUAL, ExprNode::Reference(column, I32()),
@@ -58,14 +54,14 @@ PlannerConfig SplittingConfig() {
 struct Builder {
     LogicalPlan plan;
 
-    NodeId Scan(std::shared_ptr<DataSource> source) {
+    NodeId Scan(std::shared_ptr<const SourceDescriptor> source) {
         auto scan = std::make_shared<ScanSource>();
         scan->source = std::move(source);
         const NodeId n = plan.AddScan(std::move(scan), TwoColumns());
         plan.SetEstimatedRows(n, 100);
         return Root(n);
     }
-    NodeId Scan(const std::string &name) { return Scan(std::make_shared<FakeRemoteSource>(name)); }
+    NodeId Scan(const std::string &name) { return Scan(FakeRemoteSource(name)); }
     NodeId Filter(NodeId input, uint32_t column, int32_t k) {
         return Root(plan.AddOperator(input, EqFilter(column, k), plan[input].OutputSchema()).unwrap());
     }
@@ -101,9 +97,8 @@ struct Builder {
         if (share) {
             ShareSubplans(plan, cfg).unwrap();
         }
-        LogicalPlan physical = plan;
-        PlanExchanges(physical, cfg).unwrap();
-        return BuildStages(physical, cfg).unwrap();
+        auto exchanged = PlanExchanges(plan, {plan.root}, cfg).unwrap();
+        return ToPhysicalPlan(exchanged, {plan.root}, 0, cfg).unwrap();
     }
 };
 
@@ -137,7 +132,7 @@ std::vector<const DynamicFilterBuildTemplate *> Taps(const Stage &stage) {
 
 const Stage *LeafOf(const PhysicalPlan &plan, const std::string &name) {
     for (auto &s : plan.stages) {
-        if (s->IsLeaf() && static_cast<const LeafStage &>(*s).data_source->name == name) {
+        if (s->IsLeaf() && static_cast<const LeafStage &>(*s).scan->source->name == name) {
             return s.get();
         }
     }
@@ -199,7 +194,7 @@ TEST_CASE("logical plan: lineage traces through projections and joins and stops 
 // --- subplan sharing ----------------------------------------------------------------------
 
 TEST_CASE("share subplans: scans of one remote source are read once, differing filters fork") {
-    auto src = std::make_shared<FakeRemoteSource>("t");
+    auto src = FakeRemoteSource("t");
     Builder b;
     auto f1 = b.Filter(b.Scan(src), 0, 1);
     auto f2 = b.Filter(b.Scan(src), 0, 2);
@@ -212,7 +207,7 @@ TEST_CASE("share subplans: scans of one remote source are read once, differing f
 }
 
 TEST_CASE("share subplans: an identical filter over a shared scan is evaluated once") {
-    auto src = std::make_shared<FakeRemoteSource>("t");
+    auto src = FakeRemoteSource("t");
     Builder b;
     auto f1 = b.Filter(b.Scan(src), 0, 1);
     auto f2 = b.Filter(b.Scan(src), 0, 1);
@@ -230,7 +225,7 @@ TEST_CASE("share subplans: an identical filter over a shared scan is evaluated o
 }
 
 TEST_CASE("share subplans: disabled, every scan reads its source") {
-    auto src = std::make_shared<FakeRemoteSource>("t");
+    auto src = FakeRemoteSource("t");
     Builder b;
     b.Join(b.Scan(src), b.Scan(src));
     PlannerConfig cfg;
@@ -330,10 +325,10 @@ TEST_CASE("exchanges: a cross product broadcasts the smaller side and keeps the 
     auto cp = b.CrossProduct(small, big);
     const auto ids = b.plan[cp].ColumnIds();
 
-    LogicalPlan physical = b.plan;
-    PlanExchanges(physical, SplittingConfig()).unwrap();
-    CHECK(physical[physical.root].ColumnIds() == ids);
-    auto plan = BuildStages(physical, SplittingConfig()).unwrap();
+    auto exchanged = PlanExchanges(b.plan, {b.plan.root}, SplittingConfig()).unwrap();
+    CHECK(exchanged.root == b.plan.root);
+    CHECK(exchanged[exchanged.root].ColumnIds() == ids);
+    auto plan = ToPhysicalPlan(exchanged, {b.plan.root}, 0, SplittingConfig()).unwrap();
     const Stage *join = nullptr;
     for (auto &s : plan->stages) {
         if (s->LeadsWithJoin()) {
