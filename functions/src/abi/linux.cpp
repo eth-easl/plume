@@ -206,7 +206,7 @@ Result<std::optional<InputItem>> GetOptionalInputSingleton(size_t set_idx) {
     return std::make_optional(InputItem{std::move(buffer), itm.path, itm.key});
 }
 
-void AddOutput(const std::string &ident, size_t set_idx, DataBuffer buffer, size_t key) {
+void AddOutput(const std::string &ident, size_t set_idx, DataBuffer buffer, size_t key, uint64_t /*rows*/) {
     if (set_idx >= g_outputs.size()) {
         g_outputs.resize(set_idx+1, {});
     }

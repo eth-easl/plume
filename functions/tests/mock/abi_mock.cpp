@@ -108,8 +108,8 @@ Result<std::optional<InputItem>> GetOptionalInputSingleton(size_t set_idx) {
     return std::make_optional(View(it->second[0]));
 }
 
-void AddOutput(const std::string &ident, size_t set_idx, DataBuffer buffer, size_t key) {
-    g_outputs.push_back(plume::mock::Output {ident, set_idx, key, std::move(buffer)});
+void AddOutput(const std::string &ident, size_t set_idx, DataBuffer buffer, size_t key, uint64_t rows) {
+    g_outputs.push_back(plume::mock::Output {ident, set_idx, key, std::move(buffer), rows});
 }
 
 Result<std::vector<SetMetadata>> GetSetMetadataInputs() { return g_set_metadata; }

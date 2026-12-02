@@ -315,7 +315,7 @@ void LogicalPlan::Materialize(NodeId node, MaterializedInput input) {
     Node &n = nodes_[node];
     n.kind = NodeKind::MATERIALIZED;
     n.inputs.clear();
-    if (input.stats) {
+    if (input.stats && input.stats->rows != kUndefinedRows) {
         n.estimated_rows = input.stats->rows;
     }
     n.data = std::move(input);
@@ -326,7 +326,9 @@ Result<void> LogicalPlan::SetRuntimeStats(const std::string &set_name, RuntimeSt
     for (Node &n : nodes_) {
         if (n.kind == NodeKind::MATERIALIZED && n.AsMaterialized().set_ident == set_name) {
             std::get<MaterializedInput>(n.data).stats = stats;
-            n.estimated_rows = stats.rows;
+            if (stats.rows != kUndefinedRows) {
+                n.estimated_rows = stats.rows;
+            }
             Invalidate();
             return Ok();
         }

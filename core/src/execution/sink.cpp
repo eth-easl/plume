@@ -34,7 +34,8 @@ Result<void> BlockSink::Append(uint32_t partition, const OutputRows &rows) {
 }
 
 void BlockSink::Emit(uint32_t partition) {
-    emit_(std::to_string(seq_[partition]++), 0, writers_[partition]->Finish(), partition);
+    const uint64_t rows = writers_[partition]->Rows();
+    emit_(std::to_string(seq_[partition]++), 0, writers_[partition]->Finish(), partition, rows);
 }
 
 Result<void> BlockSink::Finish() {

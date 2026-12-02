@@ -526,7 +526,7 @@ void MockRuntime::RunRound(const PhysicalPlan &plan) {
 }
 
 plan::RuntimeStats MockRuntime::StatsOf(size_t stage_idx) const {
-    plan::RuntimeStats stats;
+    plan::RuntimeStats stats{0, 0};
     for (const auto &[p, blocks] : stage_outputs_.at(stage_idx)) {
         for (const auto &b : blocks) {
             stats.rows += reinterpret_cast<const memory::BlockHeader *>(b.data())->row_count;

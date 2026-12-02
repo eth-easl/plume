@@ -78,8 +78,8 @@ struct Exchange {
 
 // Exact statistics of an already executed stage.
 struct RuntimeStats {
-    uint64_t rows = 0;
-    uint64_t bytes = 0;
+    uint64_t rows = kUndefinedRows;
+    uint64_t bytes = kUndefinedBytes;
 };
 
 // A stage that has already been executed.

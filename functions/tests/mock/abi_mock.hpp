@@ -16,6 +16,7 @@ struct Output {
     size_t set_idx = 0;
     size_t key = 0;
     DataBuffer buffer;
+    uint64_t rows = kUndefinedRows;
 };
 
 // Clear all input/output state (call at the start of each test case).

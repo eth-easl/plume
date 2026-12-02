@@ -158,7 +158,7 @@ TEST_CASE("Executor: DynamicFilterBuilds returns every build operator in pipelin
     desc.input_schema = schema;
     desc.operators = {std::make_shared<DynamicFilterBuildTemplate>(0, I32(), 8, 0, /*filter_id=*/4),
                       std::make_shared<DynamicFilterBuildTemplate>(1, I32(), 8, 0, /*filter_id=*/2)};
-    exec::OutputEmit emit = [](const std::string &, size_t, DataBuffer, size_t) {};
+    exec::OutputEmit emit = [](const std::string &, size_t, DataBuffer, size_t, uint64_t) {};
     Executor exec(alloc);
     exec.Build(desc, emit).unwrap();
     exec.PushBlocks({{b0.data, b0.size}}).unwrap();
@@ -190,7 +190,7 @@ TEST_CASE("DynamicFilterBuildOperator: passthrough + running min/max across bloc
     // Drive the Executor by hand (rather than exec_test_util's RunBlocks) so we can check that
     // reading the filter ends the collection.
     std::vector<OwnedBlock> out;
-    exec::OutputEmit emit = [&](const std::string &, size_t, DataBuffer buf, size_t) {
+    exec::OutputEmit emit = [&](const std::string &, size_t, DataBuffer buf, size_t, uint64_t) {
         OwnedBlock ob;
         ob.size = buf.size();
         ob.data = alloc.Allocate(buf.size());
@@ -544,7 +544,7 @@ TEST_CASE("DynamicFilterBuildOperator: no push after the filter was read") {
     PipelineTemplate desc;
     desc.input_schema = schema;
     desc.operators = {std::make_shared<DynamicFilterBuildTemplate>(0, I32())};
-    exec::OutputEmit emit = [](const std::string &, size_t, DataBuffer, size_t) {};
+    exec::OutputEmit emit = [](const std::string &, size_t, DataBuffer, size_t, uint64_t) {};
     Executor exec(alloc);
     exec.Build(desc, emit).unwrap();
 

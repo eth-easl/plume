@@ -143,6 +143,18 @@ const Stage *LeafOf(const PhysicalPlan &plan, const std::string &name) {
 
 // --- column ids and lineage ---------------------------------------------------------------
 
+TEST_CASE("logical plan: runtime stats replace the estimate only with a known row count") {
+    Builder b;
+    const NodeId t = b.Scan("t");
+    b.plan.Materialize(t, MaterializedInput{"out_0", {}, 1, std::nullopt});
+    CHECK(b.plan[t].estimated_rows == 100u);
+    b.plan.SetRuntimeStats("out_0", RuntimeStats{kUndefinedRows, 4096}).unwrap();
+    CHECK(b.plan[t].estimated_rows == 100u);
+    CHECK(b.plan[t].AsMaterialized().stats->bytes == 4096u);
+    b.plan.SetRuntimeStats("out_0", RuntimeStats{7, 4096}).unwrap();
+    CHECK(b.plan[t].estimated_rows == 7u);
+}
+
 TEST_CASE("logical plan: passthrough columns keep their id, computed columns get a new one") {
     Builder b;
     auto t = b.Scan("t");
