@@ -30,7 +30,7 @@ TEST_CASE("dsl: several sets are grouped in braces") {
 
 TEST_CASE("dsl: the planner metafunction takes the held sets as a second input list") {
     const auto call = PlumePlanner("plcfg", "plan", {"out_0", "ftr_1"}, "result");
-    CHECK(call.ToDSL() == "  plume_planner (cfg = all plcfg, plan_in = all plan)(out_0, ftr_1) => (result);\n");
+    CHECK(call.ToDSL() == "  plume_planner (cfg = plcfg, plan_in = plan)(out_0, ftr_1) => (result);\n");
 }
 
 TEST_CASE("dsl: a composition declares the functions it applies, in a fixed order") {

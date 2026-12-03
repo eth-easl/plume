@@ -860,7 +860,7 @@ TEST_CASE("adaptive: later rounds read the materialized outputs of earlier ones"
 
 // The held sets a composition's planner call passes on (its second input list).
 std::vector<std::string> PlannerHeldSets(const std::string &dsl) {
-    const std::string call = "plume_planner (cfg = all plcfg, plan_in = all plan)(";
+    const std::string call = "plume_planner (cfg = plcfg, plan_in = plan)(";
     const size_t start = dsl.find(call) + call.size();
     std::vector<std::string> sets;
     std::string list = dsl.substr(start, dsl.find(')', start) - start);
@@ -892,7 +892,7 @@ TEST_CASE("adaptive: plume_planner plans every later round from the serialized p
     plan.name = "q";
     auto comp = BuildFirstRoundComposition(con, *stages, plan, cfg).unwrap();
     CHECK(Contains(comp.dsl, "metafunction plume_planner (cfg, plan_in);"));
-    CHECK(Contains(comp.dsl, "plume_planner (cfg = all plcfg, plan_in = all plan)("));
+    CHECK(Contains(comp.dsl, "plume_planner (cfg = plcfg, plan_in = plan)("));
     CHECK(Contains(comp.dsl, ") => (result) {"));
     auto header = HeaderInputs(comp);
     CHECK(header.size() == comp.in_sets.size());
@@ -980,7 +980,7 @@ TEST_CASE("adaptive: plume_planner plans every later round from the serialized p
             header += name + ", ";
         }
         CHECK(Contains(dsl, header + "plcfg, plan, "));
-        CHECK(Contains(dsl, "plume_planner (cfg = all plcfg, plan_in = all plan)("));
+        CHECK(Contains(dsl, "plume_planner (cfg = plcfg, plan_in = plan)("));
         plan_in = {dandelion::DataItem{0, "plan", dandelion::BinaryData(next_plan.begin(), next_plan.end())}};
         held = PlannerHeldSets(dsl);
     }

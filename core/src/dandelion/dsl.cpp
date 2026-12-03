@@ -70,7 +70,9 @@ Input AnyKeyed(std::string set) { return {"anyKeyed", {std::move(set)}}; }
 std::string FunctionCall::ToDSL() const {
     std::string out = "  " + decl->name + " (";
     for (size_t i = 0; i < inputs.size(); i++) {
-        out += (i ? ", " : "") + inputs[i].param + " = " + InputToDSL(inputs[i].input);
+        out += (i ? ", " : "") + inputs[i].param + " = ";
+        // A metafunction param binds exactly one set as a whole, the grammar has no mode for it.
+        out += decl->meta ? inputs[i].input.sets.at(0) : InputToDSL(inputs[i].input);
     }
     out += ")";
     if (decl->meta) {
