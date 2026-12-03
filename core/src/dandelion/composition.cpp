@@ -157,7 +157,9 @@ public:
             dsl_.calls.push_back(PlumePlanner(kSettingsVar, kPlanVar, HeldSets(*remaining_), kResultSet));
         }
         dsl_.outputs = {kResultSet};
-        dsl_.inputs.insert(dsl_.inputs.end(), held_sets_.begin(), held_sets_.end());
+        // A planned composition gets the data inputs of the metafunction application (the held
+        // sets) first, then the planner's plan input sets (`in_sets`).
+        dsl_.inputs.insert(dsl_.inputs.begin(), held_sets_.begin(), held_sets_.end());
         comp_.name = dsl_.name;
         comp_.dsl = dsl_.ToDSL();
         return std::move(comp_);

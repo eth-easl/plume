@@ -19,7 +19,7 @@ constexpr const char *kResultSet = "result";
 struct DandelionComposition {
     std::string name;
     std::string dsl;
-    DataSetVec in_sets; // in the order the composition header lists them
+    DataSetVec in_sets; // in the order the composition header lists them, after the held sets
 };
 
 // The data of leaf stages only the client has.

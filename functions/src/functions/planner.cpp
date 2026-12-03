@@ -13,8 +13,9 @@
 // The second input set (index 1) should have one item containing the remaining logical plan.
 #define SET_IDX_IN_PLAN 1
 
-// The output sets are the inputs of the next composition (before the held sets): set 0 holds the
-// planner config, set 1 the updated remaining plan, the rest the data the round reads.
+// The data inputs of the application (the held sets) are the first input sets of the planned
+// composition. The planner passes the rest as plan input sets, which follow them: plan input set
+// 0 holds the planner config, set 1 the updated remaining plan, the rest the data the round reads.
 
 namespace plume::fn {
 
@@ -66,13 +67,18 @@ Result<void> RunPlanner() {
         TRY(comp, dandelion::WriteComposition(*stages, plan, cfg, std::move(held_sets), nullptr));
     }
 
-    for (size_t set_idx = 0; set_idx < comp.in_sets.size(); set_idx++) {
-        for (const auto &item : comp.in_sets[set_idx]) {
-            abi::AddOutput(item.identifier, set_idx, Copy(item.data.data(), item.data.size()), item.key);
+    for (size_t i = 0; i < comp.in_sets.size(); i++) {
+        // Every set is created, even an empty one: the composition matches its inputs by position.
+        TRY(const size_t set_idx, abi::AddPlanInputSet());
+        if (set_idx != i) {
+            return Error("Plan input set " + std::to_string(i) + " was created at index " + std::to_string(set_idx) +
+                         ".", ErrorKind::RuntimeError);
+        }
+        for (const auto &item : comp.in_sets[i]) {
+            TRYV(abi::AddPlanInput(set_idx, item.identifier, Copy(item.data.data(), item.data.size()), item.key));
         }
     }
-    abi::AddMetaOutput(Copy(reinterpret_cast<const uint8_t *>(comp.dsl.data()), comp.dsl.size()));
-    return Ok();
+    return abi::SetPlan(comp.dsl);
 }
 
 } // namespace plume::fn

@@ -12,7 +12,8 @@ namespace {
 std::map<size_t, std::vector<plume::abi::InputItem>> g_inputs;
 std::vector<plume::mock::Output> g_outputs;
 std::vector<plume::abi::SetMetadata> g_set_metadata;
-std::string g_meta_output;
+std::optional<std::string> g_plan;
+std::vector<std::vector<plume::mock::Output>> g_plan_inputs;
 
 plume::abi::InputItem View(const plume::abi::InputItem &it) {
     return plume::abi::InputItem {
@@ -114,8 +115,25 @@ void AddOutput(const std::string &ident, size_t set_idx, DataBuffer buffer, size
 
 Result<std::vector<SetMetadata>> GetSetMetadataInputs() { return g_set_metadata; }
 
-void AddMetaOutput(DataBuffer buffer) {
-    g_meta_output.assign(reinterpret_cast<const char *>(buffer.data()), buffer.size());
+Result<void> SetPlan(const std::string &composition) {
+    if (g_plan) {
+        return Error("The planned composition was already set.", ErrorKind::RuntimeError);
+    }
+    g_plan = composition;
+    return Ok();
+}
+
+Result<size_t> AddPlanInputSet() {
+    g_plan_inputs.emplace_back();
+    return g_plan_inputs.size() - 1;
+}
+
+Result<void> AddPlanInput(size_t set_idx, const std::string &ident, DataBuffer buffer, size_t key) {
+    if (set_idx >= g_plan_inputs.size()) {
+        return Error("Plan input set index " + std::to_string(set_idx) + " out of range.", ErrorKind::OutOfRange);
+    }
+    g_plan_inputs[set_idx].push_back(plume::mock::Output {ident, set_idx, key, std::move(buffer)});
+    return Ok();
 }
 
 } // namespace plume::abi
@@ -130,12 +148,18 @@ void Reset() {
     g_inputs.clear();
     g_outputs.clear();
     g_set_metadata.clear();
-    g_meta_output.clear();
+    g_plan.reset();
+    g_plan_inputs.clear();
 }
 
 void SetMetadataInputs(std::vector<abi::SetMetadata> sets) { g_set_metadata = std::move(sets); }
 
-const std::string &MetaOutput() { return g_meta_output; }
+const std::string &Plan() {
+    static const std::string kNone;
+    return g_plan ? *g_plan : kNone;
+}
+
+const std::vector<std::vector<Output>> &PlanInputs() { return g_plan_inputs; }
 
 void SetInput(size_t set_idx, std::vector<DataBuffer> buffers) {
     std::vector<abi::InputItem> items;

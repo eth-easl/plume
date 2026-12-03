@@ -134,6 +134,15 @@ Result<BenchmarkConfig> BenchmarkConfig::FromJsonFile(const std::string &path) {
             cfg.planner_config.dynamic_filter_max_chain_depth =
                 data.at("dynamicFilterMaxChainDepth").get<uint32_t>();
         }
+        if (data.contains("adaptive")) {
+            cfg.planner_config.adaptive = data.at("adaptive").get<bool>();
+        }
+        if (data.contains("maxPlanningRounds")) {
+            cfg.planner_config.max_planning_rounds = data.at("maxPlanningRounds").get<uint32_t>();
+        }
+        if (data.contains("adaptivePolicy")) {
+            cfg.planner_config.adaptive_policy = data.at("adaptivePolicy").get<std::string>();
+        }
         if (data.contains("fetcherThreads")) {
             cfg.fetcher_threads = data.at("fetcherThreads").get<size_t>();
         }

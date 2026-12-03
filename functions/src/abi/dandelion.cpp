@@ -1,5 +1,6 @@
 #include "plume/abi/abi.hpp"
 
+#include "dandelion/meta_function.h"
 #include "dandelion/runtime.h"
 
 #include <cstdlib>
@@ -159,15 +160,6 @@ Result<std::optional<InputItem>> GetOptionalInputSingleton(size_t set_idx) {
     return std::make_optional(InputItem{std::move(buffer), std::move(ident), itm_buf->key});
 }
 
-Result<std::vector<SetMetadata>> GetSetMetadataInputs() {
-    std::vector<SetMetadata> meta_sets;
-    // FIXME:
-    // - check if we have set metadata items, if not return meta_sets
-    // - for each set metadata add a `SetMetadata` instance. check if the byte cound and row count 
-    //   are valid and if so set it
-    return meta_sets;
-}
-
 void AddOutput(const std::string &ident, size_t set_idx, DataBuffer buffer, size_t key, uint64_t rows) {
     IoBuffer out_buf;
     out_buf.data = (void*)buffer.data();
@@ -188,9 +180,61 @@ void AddOutput(const std::string &ident, size_t set_idx, DataBuffer buffer, size
     dandelion_add_output(set_idx, out_buf);
 }
 
-void AddMetaOutput(DataBuffer buffer) {
-    // FIXME: set the buffer as the metafunction output
-    (void) buffer;
+Result<std::vector<SetMetadata>> GetSetMetadataInputs() {
+    // 0 if the function does not run as a planner.
+    const size_t num_inputs = dandelion_meta_input_count();
+    std::vector<SetMetadata> meta_sets;
+    meta_sets.reserve(num_inputs);
+    for (size_t idx = 0; idx < num_inputs; idx++) {
+        DandelionMetaInput input;
+        if (dandelion_meta_get_input(idx, &input) != 0) {
+            return Error("Malformed metadata of data input " + std::to_string(idx) + ".", ErrorKind::RuntimeError);
+        }
+        SetMetadata meta;
+        meta.ident.assign(input.ident, input.ident_len);
+        meta.num_items = input.num_items;
+        // The summed size only covers the items whose size is known already.
+        if (input.num_unknown_size == 0) {
+            meta.num_bytes = input.known_size;
+        }
+        // The SDK does not report row counts (num_rows stays undefined).
+        meta_sets.push_back(std::move(meta));
+    }
+    return meta_sets;
+}
+
+Result<void> SetPlan(const std::string &composition) {
+    // The source is copied.
+    if (dandelion_meta_set_plan(composition.data(), composition.size()) != 0) {
+        return Error("Failed to set the planned composition (not a planner or already set).", ErrorKind::RuntimeError);
+    }
+    return Ok();
+}
+
+Result<size_t> AddPlanInputSet() {
+    const size_t set_idx = dandelion_meta_add_plan_input_set();
+    if (set_idx == DANDELION_META_INVALID_SET) {
+        return Error("Failed to create a plan input set (not a planner).", ErrorKind::RuntimeError);
+    }
+    return set_idx;
+}
+
+Result<void> AddPlanInput(size_t set_idx, const std::string &ident, DataBuffer buffer, size_t key) {
+    IoBuffer item;
+    // The ident is copied, the data is not: it has to stay valid until the function exits.
+    item.ident = ident.data();
+    item.ident_len = ident.size();
+    item.data = (void *)buffer.data();
+    item.data_len = buffer.size();
+    item.key = key;
+    if (!buffer.TakeBufferOwnership()) {
+        return Error("Failed to take ownership of a plan input buffer.", ErrorKind::RuntimeError);
+    }
+    if (dandelion_meta_add_plan_input(set_idx, item) != 0) {
+        return Error("Failed to add an item to plan input set " + std::to_string(set_idx) + ".",
+                     ErrorKind::RuntimeError);
+    }
+    return Ok();
 }
 
 } // namespace plume::abi

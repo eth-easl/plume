@@ -924,14 +924,23 @@ TEST_CASE("adaptive: plume_planner plans every later round from the serialized p
         }
         mock::SetMetadataInputs(metadata);
         fn::RunPlanner().unwrap();
-        const std::string dsl = mock::MetaOutput();
+        const std::string dsl = mock::Plan();
         CHECK(Contains(dsl, "composition q_r" + std::to_string(round) + " ("));
         CHECK(Contains(dsl, ") => (result) {"));
-        std::string next_plan;
-        for (const auto *o : mock::OutputsForSet(1)) {
-            next_plan.assign(reinterpret_cast<const char *>(o->buffer.data()), o->buffer.size());
+        // The planner passes everything but the held sets as plan input sets, never as outputs.
+        CHECK(mock::Outputs().empty());
+        // Taken now: running the round below resets the mock ABI. Sets 0 and 1 hold the config and the
+        // remaining plan when another planner call follows.
+        std::vector<size_t> plan_input_sizes;
+        for (const auto &set : mock::PlanInputs()) {
+            plan_input_sizes.push_back(set.size());
         }
-        CHECK(mock::OutputsForSet(0).size() == 1);
+        std::string next_plan;
+        if (mock::PlanInputs().size() >= 2) {
+            for (const auto &o : mock::PlanInputs()[1]) {
+                next_plan.assign(reinterpret_cast<const char *>(o.buffer.data()), o.buffer.size());
+            }
+        }
 
         // The same planning step, run here to execute the round on the mock runtime.
         plan = DeserializeFromBytes<LogicalPlan>(plan_in[0].data.data(), plan_in[0].data.size());
@@ -957,9 +966,20 @@ TEST_CASE("adaptive: plume_planner plans every later round from the serialized p
             CHECK(PlumeRows(Flatten(runtime.StageOutput(stages->root_idx))) == DuckRows(con, sql));
             break;
         }
+        CHECK(plan_input_sizes.size() >= 2);
+        if (plan_input_sizes.size() < 2) {
+            return;
+        }
+        CHECK(plan_input_sizes[0] == 1);
+        CHECK(plan_input_sizes[1] == 1);
         auto expected = SerializeToBuffer(plan);
         CHECK(next_plan == std::string(reinterpret_cast<const char *>(expected.data()), expected.size()));
-        CHECK(Contains(dsl, "composition q_r" + std::to_string(round) + " (plcfg, plan, "));
+        // The data inputs (the held sets, in application order) come first, then the plan inputs.
+        std::string header = "composition q_r" + std::to_string(round) + " (";
+        for (const auto &name : held) {
+            header += name + ", ";
+        }
+        CHECK(Contains(dsl, header + "plcfg, plan, "));
         CHECK(Contains(dsl, "plume_planner (cfg = all plcfg, plan_in = all plan)("));
         plan_in = {dandelion::DataItem{0, "plan", dandelion::BinaryData(next_plan.begin(), next_plan.end())}};
         held = PlannerHeldSets(dsl);
@@ -995,16 +1015,18 @@ TEST_CASE("adaptive: scans of later rounds read the sets the client prepared") {
     CHECK(Contains(comp.dsl, "url = anyKeyed " + urls));
     const auto header = HeaderInputs(comp);
     CHECK(header.size() == comp.in_sets.size() + held.size());
-    CHECK(header.back() == urls);
+    // The held sets are the composition's first inputs, `in_sets` follow them.
+    CHECK(std::vector<std::string>(header.begin(), header.begin() + held.size()) == held);
 
     // The pq_prepare config is built from the descriptor.
     const std::string cfg_var = "cfg_" + std::to_string(orders->idx);
-    const auto pos = std::find(header.begin(), header.end(), cfg_var) - header.begin();
-    CHECK(static_cast<size_t>(pos) < comp.in_sets.size());
-    if (static_cast<size_t>(pos) >= comp.in_sets.size()) {
+    const size_t pos = std::find(header.begin(), header.end(), cfg_var) - header.begin();
+    CHECK(pos >= held.size());
+    CHECK(pos < header.size());
+    if (pos < held.size() || pos >= header.size()) {
         return;
     }
-    const auto &item = comp.in_sets[pos].at(0);
+    const auto &item = comp.in_sets[pos - held.size()].at(0);
     auto cfg = DeserializeFromBytes<parquet::ParquetConfig>(item.data.data(), item.data.size());
     CHECK(cfg.file_row_group_offsets == std::vector<uint64_t>{0});
     CHECK(cfg.num_splits == orders->source_splits);

@@ -30,8 +30,11 @@ void AddInput(size_t set_idx, DataBuffer buffer, std::string ident = std::string
 
 // The metadata a metafunction reads via abi::GetSetMetadataInputs.
 void SetMetadataInputs(std::vector<abi::SetMetadata> sets);
-// What a metafunction wrote via abi::AddMetaOutput.
-const std::string &MetaOutput();
+// The composition a metafunction set via abi::SetPlan (empty if none).
+const std::string &Plan();
+// The plan input sets a metafunction created via abi::AddPlanInputSet, in creation order, with the
+// items it added via abi::AddPlanInput.
+const std::vector<std::vector<Output>> &PlanInputs();
 
 // Inspect what the function wrote via abi::AddOutput.
 const std::vector<Output> &Outputs();

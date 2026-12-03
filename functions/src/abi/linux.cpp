@@ -10,6 +10,9 @@ namespace {
 // Tracking input and output sets. g_inputs needs to be initialized on startup using the `Init(...)` function
 std::vector<std::vector<plume::linux::IoItem>> g_inputs;
 std::vector<std::vector<plume::linux::IoItem>> g_outputs;
+// Metafunction planner: the plan input sets created and whether the composition was set.
+std::vector<std::vector<plume::linux::IoItem>> g_plan_inputs;
+bool g_plan_set = false;
 
 std::vector<plume::linux::IoItem> ParseArg(char* argv, char delimiter = ',') {
     // TODO: parse key
@@ -229,12 +232,45 @@ void AddOutput(const std::string &ident, size_t set_idx, DataBuffer buffer, size
 }
 
 Result<std::vector<SetMetadata>> GetSetMetadataInputs() {
-    return Error("Set metadata inputs are not supported outside Dandelion.", ErrorKind::NotImplemented);
+    // No metafunction application outside Dandelion: there are no data inputs.
+    return std::vector<SetMetadata>{};
 }
 
-void AddMetaOutput(DataBuffer buffer) {
-    std::ofstream out_file("meta.dwf", std::ios::out | std::ios::binary | std::ios::trunc);
-    out_file.write((char *)buffer.data(), static_cast<std::streamsize>(buffer.size()));
+Result<void> SetPlan(const std::string &composition) {
+    if (g_plan_set) {
+        return Error("The planned composition was already set.", ErrorKind::RuntimeError);
+    }
+    std::ofstream out_file("composition.dwf", std::ios::out | std::ios::binary | std::ios::trunc);
+    out_file.write(composition.data(), static_cast<std::streamsize>(composition.size()));
+    if (!out_file.good()) {
+        return Error("Failed to write the planned composition.", ErrorKind::RuntimeError);
+    }
+    g_plan_set = true;
+    return Ok();
+}
+
+Result<size_t> AddPlanInputSet() {
+    g_plan_inputs.emplace_back();
+    return g_plan_inputs.size() - 1;
+}
+
+Result<void> AddPlanInput(size_t set_idx, const std::string &ident, DataBuffer buffer, size_t key) {
+    if (set_idx >= g_plan_inputs.size()) {
+        return Error("Plan input set index " + std::to_string(set_idx) + " out of range.", ErrorKind::OutOfRange);
+    }
+    const size_t itm_idx = g_plan_inputs[set_idx].size();
+    g_plan_inputs[set_idx].push_back(plume::linux::IoItem{ident, key});
+
+    const std::filesystem::path set_path = "plan_inputs/" + std::to_string(set_idx);
+    const std::filesystem::path itm_path = set_path / (std::to_string(itm_idx) + "_" + ident);
+    try {
+        std::filesystem::create_directories(set_path);
+        std::ofstream out_file(itm_path, std::ios::out | std::ios::binary | std::ios::trunc);
+        out_file.write((char *)buffer.data(), static_cast<std::streamsize>(buffer.size()));
+    } catch (const std::exception &e) {
+        return Error(std::string("Failed to write a plan input: ") + e.what(), ErrorKind::RuntimeError);
+    }
+    return Ok();
 }
 
 } // namespace plume::abi
@@ -248,6 +284,8 @@ namespace plume::linux {
 void Init(int argc, char* argv[]) {
     g_inputs.clear();
     g_outputs.clear();
+    g_plan_inputs.clear();
+    g_plan_set = false;
     g_inputs.reserve(argc);
     for (int i = 0; i < argc; i++) {
         g_inputs.push_back(ParseArg(argv[i]));
@@ -260,6 +298,10 @@ void Init(int argc, char* argv[]) {
 void Close() {
     std::cout << "Function outputs:" << std::endl;
     PrintInfo(g_outputs);
+    if (!g_plan_inputs.empty()) {
+        std::cout << "Plan input sets:" << std::endl;
+        PrintInfo(g_plan_inputs);
+    }
 }
 
 } // namespace plume::linux

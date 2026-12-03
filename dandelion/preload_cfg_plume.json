@@ -44,6 +44,15 @@
             "inputSets": ["dynFilter"],
             "outputSets": ["combDynFilter", "stdio"]
         }
+    },{
+        "name": "plume_planner",
+        "engineType": "Kvm",
+        "ctxSize": 1073741824,
+        "binaryPath": "~/plume_functions/plume_planner",
+        "metaFunction": true,
+        "metadata": {
+            "inputSets": ["cfg", "plan_in"]
+        }
     }],
     "compositions": []
 }
