@@ -3,6 +3,7 @@
 #include <nlohmann/json.hpp>
 
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 
 namespace plume::bench {
@@ -55,7 +56,14 @@ Result<BenchmarkConfig> BenchmarkConfig::FromJsonFile(const std::string &path) {
     }
 
     BenchmarkConfig cfg;
+    cfg.config_path = path;
     try {
+        if (data.contains("suite")) {
+            cfg.suite = data.at("suite").get<std::string>();
+        }
+        if (data.contains("runTag")) {
+            cfg.run_tag = data.at("runTag").get<std::string>();
+        }
         if (data.contains("queries")) {
             cfg.queries = data.at("queries").get<std::vector<std::string>>();
         }
@@ -198,6 +206,15 @@ Result<BenchmarkConfig> BenchmarkConfig::FromJsonFile(const std::string &path) {
         }
     } catch (const std::exception &e) {
         return Error("Malformed config: " + std::string(e.what()), ErrorKind::InvalidInput);
+    }
+
+    if (cfg.suite.empty() && !cfg.query_dir.empty()) {
+        // ".../benchmarks/tpch/queries" -> "tpch"
+        std::filesystem::path dir = std::filesystem::path(cfg.query_dir).lexically_normal();
+        if (!dir.has_filename()) {
+            dir = dir.parent_path();
+        }
+        cfg.suite = dir.parent_path().filename().string();
     }
 
     if (cfg.queries.empty() && cfg.type != Type::kTrace) {

@@ -1,0 +1,16 @@
+apiVersion: 1
+
+datasources:
+  - name: plume-bench
+    uid: plume-bench-pg
+    type: grafana-postgresql-datasource
+    url: postgres:5432
+    user: plume
+    isDefault: true
+    jsonData:
+      database: plume_bench
+      sslmode: disable
+      postgresVersion: 1600
+      timescaledb: false
+    secureJsonData:
+      password: plume

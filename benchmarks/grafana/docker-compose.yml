@@ -1,0 +1,71 @@
+# Local benchmark dashboard: Postgres (results) + Grafana (provisioned datasource + dashboard).
+#
+#   PLUME_RESULTS_DIR=~/plume_results docker compose -f benchmarks/grafana/docker-compose.yml up -d --build
+#   open http://localhost:3000
+#
+# The ingester service picks up new runs under $PLUME_RESULTS_DIR automatically.
+# Both ports bind to localhost only.
+
+name: plume-bench
+
+services:
+  postgres:
+    image: postgres:16.4-alpine
+    environment:
+      POSTGRES_USER: plume
+      POSTGRES_PASSWORD: plume
+      POSTGRES_DB: plume_bench
+    ports:
+      - "127.0.0.1:${PLUME_BENCH_DB_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U plume -d plume_bench"]
+      interval: 5s
+      retries: 10
+
+  # Polls the results dir and ingests each new <resultsPrefix>/runs/<runId>.json as plume_bench writes it.
+  ingester:
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM python:3.12-slim
+        COPY requirements.txt /tmp/requirements.txt
+        RUN pip install --no-cache-dir -r /tmp/requirements.txt
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PLUME_BENCH_DB: postgresql://plume:plume@postgres:5432/plume_bench
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ./ingest.py:/app/ingest.py:ro
+      - ./schema.sql:/app/schema.sql:ro
+      - ${PLUME_RESULTS_DIR:-~/plume_results}:/results:ro
+    command: ["python", "/app/ingest.py", "--watch", "--interval", "${PLUME_BENCH_INGEST_INTERVAL:-5}", "/results"]
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana-oss:11.3.0
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/plume-benchmarks.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    ports:
+      - "127.0.0.1:${PLUME_BENCH_GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - ./provisioning:/etc/grafana/provisioning:ro
+      - ./dashboards:/var/lib/grafana/dashboards:ro
+      - grafana:/var/lib/grafana
+
+volumes:
+  pgdata:
+  grafana:

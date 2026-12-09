@@ -46,6 +46,10 @@ struct BenchmarkConfig {
     // Parse + validate a config file. Expands leading `~` in path fields to $HOME.
     static Result<BenchmarkConfig> FromJsonFile(const std::string &path);
 
+    std::string config_path;          // file this config was loaded from
+    std::string suite;                // suite label (default: parent dir name of query_dir, e.g. "tpch")
+    std::string run_tag;              // free-form label grouping runs in the run file (e.g. "baseline")
+
     std::vector<std::string> queries; // .sql file names (relative to query_dir)
     std::string query_dir;            // directory holding the .sql files
     std::string dandelion_url;        // empty -> compile only (no invocation)

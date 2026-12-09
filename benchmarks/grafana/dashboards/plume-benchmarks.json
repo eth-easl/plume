@@ -1,0 +1,1495 @@
+{
+  "uid": "plume-benchmarks",
+  "title": "Plume benchmarks",
+  "description": "plume_bench results ingested by benchmarks/grafana/ingest.py",
+  "tags": [
+    "plume",
+    "benchmarks"
+  ],
+  "editable": true,
+  "graphTooltip": 1,
+  "schemaVersion": 39,
+  "version": 1,
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "refresh": "",
+  "templating": {
+    "list": [
+      {
+        "name": "suite",
+        "label": "Suite",
+        "description": "",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "plume-bench-pg"
+        },
+        "query": "SELECT DISTINCT suite FROM runs WHERE $__timeFilter(started_at) ORDER BY 1",
+        "definition": "SELECT DISTINCT suite FROM runs WHERE $__timeFilter(started_at) ORDER BY 1",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "sort": 0,
+        "options": [],
+        "hide": 0,
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      },
+      {
+        "name": "scale_factor",
+        "label": "Scale factor",
+        "description": "",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "plume-bench-pg"
+        },
+        "query": "SELECT DISTINCT scale_factor FROM runs WHERE $__timeFilter(started_at) AND suite IN ($suite) ORDER BY 1",
+        "definition": "SELECT DISTINCT scale_factor FROM runs WHERE $__timeFilter(started_at) AND suite IN ($suite) ORDER BY 1",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "sort": 0,
+        "options": [],
+        "hide": 0,
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      },
+      {
+        "name": "benchmark_type",
+        "label": "Type",
+        "description": "",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "plume-bench-pg"
+        },
+        "query": "SELECT DISTINCT benchmark_type FROM runs WHERE $__timeFilter(started_at) AND suite IN ($suite) ORDER BY 1",
+        "definition": "SELECT DISTINCT benchmark_type FROM runs WHERE $__timeFilter(started_at) AND suite IN ($suite) ORDER BY 1",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "sort": 0,
+        "options": [],
+        "hide": 0,
+        "current": {
+          "text": [
+            "single"
+          ],
+          "value": [
+            "single"
+          ]
+        }
+      },
+      {
+        "name": "variant",
+        "label": "Variants",
+        "description": "runTag of the config if set, otherwise 'adaptive' / 'static'.",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "plume-bench-pg"
+        },
+        "query": "SELECT DISTINCT variant FROM runs WHERE $__timeFilter(started_at) AND suite IN ($suite) AND scale_factor IN ($scale_factor) ORDER BY 1",
+        "definition": "SELECT DISTINCT variant FROM runs WHERE $__timeFilter(started_at) AND suite IN ($suite) AND scale_factor IN ($scale_factor) ORDER BY 1",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "sort": 0,
+        "options": [],
+        "hide": 0,
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      },
+      {
+        "name": "baseline",
+        "label": "Baseline",
+        "description": "",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "plume-bench-pg"
+        },
+        "query": "SELECT DISTINCT variant FROM runs ORDER BY 1",
+        "definition": "SELECT DISTINCT variant FROM runs ORDER BY 1",
+        "refresh": 2,
+        "multi": false,
+        "includeAll": false,
+        "sort": 0,
+        "options": [],
+        "hide": 0,
+        "current": {
+          "text": "static",
+          "value": "static"
+        }
+      },
+      {
+        "name": "candidate",
+        "label": "Candidate",
+        "description": "",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "plume-bench-pg"
+        },
+        "query": "SELECT DISTINCT variant FROM runs ORDER BY 1",
+        "definition": "SELECT DISTINCT variant FROM runs ORDER BY 1",
+        "refresh": 2,
+        "multi": false,
+        "includeAll": false,
+        "sort": 0,
+        "options": [],
+        "hide": 0,
+        "current": {
+          "text": "adaptive",
+          "value": "adaptive"
+        }
+      },
+      {
+        "name": "run",
+        "label": "Runs",
+        "description": "Restrict to specific runs. All = every run matching the other filters and time range; multiple runs of a variant are pooled.",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "plume-bench-pg"
+        },
+        "query": "SELECT run_id AS __value,\n  to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') || '  ' || variant || '  ' || config_name AS __text\nFROM runs\nWHERE $__timeFilter(started_at) AND suite IN ($suite) AND scale_factor IN ($scale_factor)\n  AND benchmark_type IN ($benchmark_type) AND variant IN ($variant)\nORDER BY started_at DESC",
+        "definition": "SELECT run_id AS __value,\n  to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') || '  ' || variant || '  ' || config_name AS __text\nFROM runs\nWHERE $__timeFilter(started_at) AND suite IN ($suite) AND scale_factor IN ($scale_factor)\n  AND benchmark_type IN ($benchmark_type) AND variant IN ($variant)\nORDER BY started_at DESC",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "sort": 0,
+        "options": [],
+        "hide": 0,
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      }
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "links": [],
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Comparison: ${candidate} vs ${baseline}",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Geomean speedup",
+      "description": "Geometric mean over queries present in both variants of mean(baseline) / mean(candidate). > 1 means the candidate is faster.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "plume-bench-pg"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 6,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "plume-bench-pg"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH per AS (\n  SELECT s.query, r.variant, avg(s.latency_ms) AS mean_ms\n  FROM samples s JOIN runs r USING (run_id)\n  WHERE $__timeFilter(r.started_at) AND r.suite IN ($suite) AND r.scale_factor IN ($scale_factor) AND r.benchmark_type IN ($benchmark_type) AND r.run_id IN ($run) AND r.variant IN ('${baseline}', '${candidate}')\n  GROUP BY 1, 2\n), plan AS (\n  SELECT q.query, r.variant, avg(q.planning_ms) AS planning_ms\n  FROM queries q JOIN runs r USING (run_id)\n  WHERE $__timeFilter(r.started_at) AND r.suite IN ($suite) AND r.scale_factor IN ($scale_factor) AND r.benchmark_type IN ($benchmark_type) AND r.run_id IN ($run) AND r.variant IN ('${baseline}', '${candidate}')\n  GROUP BY 1, 2\n), cmp AS (\n  SELECT b.query, b.mean_ms AS baseline_ms, c.mean_ms AS candidate_ms\n  FROM per b JOIN per c USING (query)\n  WHERE b.variant = '${baseline}' AND c.variant = '${candidate}'\n)\nSELECT exp(avg(ln(baseline_ms / candidate_ms))) AS \"speedup\"\nFROM cmp WHERE baseline_ms > 0 AND candidate_ms > 0"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "suffix:×",
+          "decimals": 3,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "#EAB839",
+                "value": 0.95
+              },
+              {
+                "color": "green",
+                "value": 1.05
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Total execution (sum of per-query means)",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "plume-bench-pg"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 1,
+        "w": 6,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "plume-bench-pg"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH per AS (\n  SELECT s.query, r.variant, avg(s.latency_ms) AS mean_ms\n  FROM samples s JOIN runs r USING (run_id)\n  WHERE $__timeFilter(r.started_at) AND r.suite IN ($suite) AND r.scale_factor IN ($scale_factor) AND r.benchmark_type IN ($benchmark_type) AND r.run_id IN ($run) AND r.variant IN ('${baseline}', '${candidate}')\n  GROUP BY 1, 2\n), plan AS (\n  SELECT q.query, r.variant, avg(q.planning_ms) AS planning_ms\n  FROM queries q JOIN runs r USING (run_id)\n  WHERE $__timeFilter(r.started_at) AND r.suite IN ($suite) AND r.scale_factor IN ($scale_factor) AND r.benchmark_type IN ($benchmark_type) AND r.run_id IN ($run) AND r.variant IN ('${baseline}', '${candidate}')\n  GROUP BY 1, 2\n), cmp AS (\n  SELECT b.query, b.mean_ms AS baseline_ms, c.mean_ms AS candidate_ms\n  FROM per b JOIN per c USING (query)\n  WHERE b.variant = '${baseline}' AND c.variant = '${candidate}'\n)\nSELECT sum(baseline_ms) AS \"${baseline}\", sum(candidate_ms) AS \"${candidate}\" FROM cmp"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "value_and_name",
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Total planning (sum of per-query means)",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "plume-bench-pg"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 1,
+        "w": 6,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "plume-bench-pg"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH per AS (\n  SELECT s.query, r.variant, avg(s.latency_ms) AS mean_ms\n  FROM samples s JOIN runs r USING (run_id)\n  WHERE $__timeFilter(r.started_at) AND r.suite IN ($suite) AND r.scale_factor IN ($scale_factor) AND r.benchmark_type IN ($benchmark_type) AND r.run_id IN ($run) AND r.variant IN ('${baseline}', '${candidate}')\n  GROUP BY 1, 2\n), plan AS (\n  SELECT q.query, r.variant, avg(q.planning_ms) AS planning_ms\n  FROM queries q JOIN runs r USING (run_id)\n  WHERE $__timeFilter(r.started_at) AND r.suite IN ($suite) AND r.scale_factor IN ($scale_factor) AND r.benchmark_type IN ($benchmark_type) AND r.run_id IN ($run) AND r.variant IN ('${baseline}', '${candidate}')\n  GROUP BY 1, 2\n), cmp AS (\n  SELECT b.query, b.mean_ms AS baseline_ms, c.mean_ms AS candidate_ms\n  FROM per b JOIN per c USING (query)\n  WHERE b.variant = '${baseline}' AND c.variant = '${candidate}'\n)\nSELECT sum(b.planning_ms) AS \"${baseline}\", sum(c.planning_ms) AS \"${candidate}\"\nFROM cmp JOIN plan b ON b.query = cmp.query AND b.variant = '${baseline}'\n         JOIN plan c ON c.query = cmp.query AND c.variant = '${candidate}'"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "value_and_name",
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Queries faster / slower (±5%)",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "plume-bench-pg"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 1,
+        "w": 6,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "plume-bench-pg"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH per AS (\n  SELECT s.query, r.variant, avg(s.latency_ms) AS mean_ms\n  FROM samples s JOIN runs r USING (run_id)\n  WHERE $__timeFilter(r.started_at) AND r.suite IN ($suite) AND r.scale_factor IN ($scale_factor) AND r.benchmark_type IN ($benchmark_type) AND r.run_id IN ($run) AND r.variant IN ('${baseline}', '${candidate}')\n  GROUP BY 1, 2\n), plan AS (\n  SELECT q.query, r.variant, avg(q.planning_ms) AS planning_ms\n  FROM queries q JOIN runs r USING (run_id)\n  WHERE $__timeFilter(r.started_at) AND r.suite IN ($suite) AND r.scale_factor IN ($scale_factor) AND r.benchmark_type IN ($benchmark_type) AND r.run_id IN ($run) AND r.variant IN ('${baseline}', '${candidate}')\n  GROUP BY 1, 2\n), cmp AS (\n  SELECT b.query, b.mean_ms AS baseline_ms, c.mean_ms AS candidate_ms\n  FROM per b JOIN per c USING (query)\n  WHERE b.variant = '${baseline}' AND c.variant = '${candidate}'\n)\nSELECT count(*) FILTER (WHERE baseline_ms > candidate_ms * 1.05) AS \"faster\",\n       count(*) FILTER (WHERE candidate_ms > baseline_ms * 1.05) AS \"slower\",\n       count(*) AS \"compared\"\nFROM cmp"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "faster"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "slower"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "compared"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 6,
+      "type": "barchart",
+      "title": "Speedup per query (baseline / candidate)",
+      "description": "Per-query mean(${baseline}) / mean(${candidate}). Green > 1.05 (candidate faster), red < 0.95.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "plume-bench-pg"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "plume-bench-pg"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH per AS (\n  SELECT s.query, r.variant, avg(s.latency_ms) AS mean_ms\n  FROM samples s JOIN runs r USING (run_id)\n  WHERE $__timeFilter(r.started_at) AND r.suite IN ($suite) AND r.scale_factor IN ($scale_factor) AND r.benchmark_type IN ($benchmark_type) AND r.run_id IN ($run) AND r.variant IN ('${baseline}', '${candidate}')\n  GROUP BY 1, 2\n), plan AS (\n  SELECT q.query, r.variant, avg(q.planning_ms) AS planning_ms\n  FROM queries q JOIN runs r USING (run_id)\n  WHERE $__timeFilter(r.started_at) AND r.suite IN ($suite) AND r.scale_factor IN ($scale_factor) AND r.benchmark_type IN ($benchmark_type) AND r.run_id IN ($run) AND r.variant IN ('${baseline}', '${candidate}')\n  GROUP BY 1, 2\n), cmp AS (\n  SELECT b.query, b.mean_ms AS baseline_ms, c.mean_ms AS candidate_ms\n  FROM per b JOIN per c USING (query)\n  WHERE b.variant = '${baseline}' AND c.variant = '${candidate}'\n)\nSELECT query, baseline_ms / NULLIF(candidate_ms, 0) AS speedup\nFROM cmp ORDER BY query_order(query), query"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "suffix:×",
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "#EAB839",
+                "value": 0.95
+              },
+              {
+                "color": "green",
+                "value": 1.05
+              }
+            ]
+          },
+          "custom": {
+            "fillOpacity": 80,
+            "gradientMode": "none",
+            "lineWidth": 1,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "vertical",
+        "groupWidth": 0.75,
+        "barWidth": 0.9,
+        "showValue": "never",
+        "stacking": "none",
+        "xTickLabelRotation": -45,
+        "xTickLabelSpacing": 0,
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Per-query comparison",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "plume-bench-pg"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 15,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "plume-bench-pg"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH per AS (\n  SELECT s.query, r.variant, avg(s.latency_ms) AS mean_ms\n  FROM samples s JOIN runs r USING (run_id)\n  WHERE $__timeFilter(r.started_at) AND r.suite IN ($suite) AND r.scale_factor IN ($scale_factor) AND r.benchmark_type IN ($benchmark_type) AND r.run_id IN ($run) AND r.variant IN ('${baseline}', '${candidate}')\n  GROUP BY 1, 2\n), plan AS (\n  SELECT q.query, r.variant, avg(q.planning_ms) AS planning_ms\n  FROM queries q JOIN runs r USING (run_id)\n  WHERE $__timeFilter(r.started_at) AND r.suite IN ($suite) AND r.scale_factor IN ($scale_factor) AND r.benchmark_type IN ($benchmark_type) AND r.run_id IN ($run) AND r.variant IN ('${baseline}', '${candidate}')\n  GROUP BY 1, 2\n), cmp AS (\n  SELECT b.query, b.mean_ms AS baseline_ms, c.mean_ms AS candidate_ms\n  FROM per b JOIN per c USING (query)\n  WHERE b.variant = '${baseline}' AND c.variant = '${candidate}'\n)\nSELECT cmp.query,\n       baseline_ms AS \"${baseline} ms\",\n       candidate_ms AS \"${candidate} ms\",\n       candidate_ms - baseline_ms AS \"Δ ms\",\n       baseline_ms / NULLIF(candidate_ms, 0) AS \"speedup\",\n       b.planning_ms AS \"${baseline} planning ms\",\n       c.planning_ms AS \"${candidate} planning ms\"\nFROM cmp\nLEFT JOIN plan b ON b.query = cmp.query AND b.variant = '${baseline}'\nLEFT JOIN plan c ON c.query = cmp.query AND c.variant = '${candidate}'\nORDER BY query_order(cmp.query), cmp.query"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(_ms| ms)$/"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "speedup"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "unit",
+                "value": "suffix:×"
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "red",
+                      "value": null
+                    },
+                    {
+                      "color": "#EAB839",
+                      "value": 0.95
+                    },
+                    {
+                      "color": "green",
+                      "value": 1.05
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "row",
+      "title": "Per-query breakdown (variants: ${variant})",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 25,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 9,
+      "type": "barchart",
+      "title": "Mean execution latency",
+      "description": "Mean over all successful invocations of the selected runs, per variant.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "plume-bench-pg"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "plume-bench-pg"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "SELECT s.query, r.variant, avg(s.latency_ms) AS mean_ms\nFROM samples s JOIN runs r USING (run_id)\nWHERE $__timeFilter(r.started_at) AND r.suite IN ($suite) AND r.scale_factor IN ($scale_factor) AND r.benchmark_type IN ($benchmark_type) AND r.run_id IN ($run) AND r.variant IN ($variant)\nGROUP BY 1, 2 ORDER BY query_order(s.query), s.query, r.variant"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "vertical",
+        "groupWidth": 0.75,
+        "barWidth": 0.9,
+        "showValue": "never",
+        "stacking": "none",
+        "xTickLabelRotation": -45,
+        "xTickLabelSpacing": 0,
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "transformations": [
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "rowField": "query",
+            "columnField": "variant",
+            "valueField": "mean_ms",
+            "emptyValue": "null"
+          }
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "barchart",
+      "title": "Planning time (CompileQuery)",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "plume-bench-pg"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 35,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "plume-bench-pg"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "SELECT q.query, r.variant, avg(q.planning_ms) AS planning_ms\nFROM queries q JOIN runs r USING (run_id)\nWHERE $__timeFilter(r.started_at) AND r.suite IN ($suite) AND r.scale_factor IN ($scale_factor) AND r.benchmark_type IN ($benchmark_type) AND r.run_id IN ($run) AND r.variant IN ($variant)\nGROUP BY 1, 2 ORDER BY query_order(q.query), q.query, r.variant"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "vertical",
+        "groupWidth": 0.75,
+        "barWidth": 0.9,
+        "showValue": "never",
+        "stacking": "none",
+        "xTickLabelRotation": -45,
+        "xTickLabelSpacing": 0,
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "transformations": [
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "rowField": "query",
+            "columnField": "variant",
+            "valueField": "planning_ms",
+            "emptyValue": "null"
+          }
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "table",
+      "title": "Latency distribution",
+      "description": "cv = coefficient of variation (stddev / mean); high values mean noisy measurements.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "plume-bench-pg"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 43,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "plume-bench-pg"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "SELECT s.query, r.variant,\n       count(DISTINCT r.run_id) AS runs,\n       count(*) AS samples,\n       min(s.latency_ms) AS min_ms,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY s.latency_ms) AS p50_ms,\n       avg(s.latency_ms) AS mean_ms,\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY s.latency_ms) AS p95_ms,\n       max(s.latency_ms) AS max_ms,\n       stddev_samp(s.latency_ms) AS stddev_ms,\n       stddev_samp(s.latency_ms) / NULLIF(avg(s.latency_ms), 0) AS cv\nFROM samples s JOIN runs r USING (run_id)\nWHERE $__timeFilter(r.started_at) AND r.suite IN ($suite) AND r.scale_factor IN ($scale_factor) AND r.benchmark_type IN ($benchmark_type) AND r.run_id IN ($run) AND r.variant IN ($variant)\nGROUP BY 1, 2 ORDER BY query_order(s.query), s.query, r.variant"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(_ms| ms)$/"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "cv"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "transparent",
+                      "value": null
+                    },
+                    {
+                      "color": "#EAB839",
+                      "value": 0.1
+                    },
+                    {
+                      "color": "red",
+                      "value": 0.25
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    },
+    {
+      "id": 12,
+      "type": "row",
+      "title": "History",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 53,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Total execution per run",
+      "description": "Sum of per-query mean latencies of each run. Only comparable between runs over the same query set.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "plume-bench-pg"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 54,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "plume-bench-pg"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "time_series",
+          "rawSql": "SELECT r.started_at AS time, r.variant AS metric, sum(q.mean_ms) AS value\nFROM runs r\nJOIN (SELECT run_id, query, avg(latency_ms) AS mean_ms FROM samples GROUP BY 1, 2) q USING (run_id)\nWHERE $__timeFilter(r.started_at) AND r.suite IN ($suite) AND r.scale_factor IN ($scale_factor) AND r.benchmark_type IN ($benchmark_type) AND r.run_id IN ($run) AND r.variant IN ($variant)\nGROUP BY r.run_id, r.started_at, r.variant ORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "ms",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "showPoints": "always",
+            "pointSize": 6,
+            "spanNulls": true,
+            "fillOpacity": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Total planning per run",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "plume-bench-pg"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 54,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "plume-bench-pg"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "time_series",
+          "rawSql": "SELECT r.started_at AS time, r.variant AS metric, sum(q.planning_ms) AS value\nFROM runs r JOIN queries q USING (run_id)\nWHERE $__timeFilter(r.started_at) AND r.suite IN ($suite) AND r.scale_factor IN ($scale_factor) AND r.benchmark_type IN ($benchmark_type) AND r.run_id IN ($run) AND r.variant IN ($variant)\nGROUP BY r.run_id, r.started_at, r.variant ORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "ms",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "showPoints": "always",
+            "pointSize": 6,
+            "spanNulls": true,
+            "fillOpacity": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 15,
+      "type": "table",
+      "title": "Runs",
+      "description": "failed counts invocations without a successful, checksum-verified response.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "plume-bench-pg"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 62,
+        "w": 24,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "plume-bench-pg"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "SELECT r.started_at AS started, r.variant, r.config_name AS config, r.benchmark_type AS type,\n       r.suite, r.scale_factor AS sf, r.adaptive_policy AS policy,\n       count(q.query) AS queries,\n       coalesce(sum(q.num_invocations), 0) AS invocations,\n       coalesce(sum(q.num_invocations - q.num_ok), 0) AS failed,\n       coalesce(sum(q.checksum_failures), 0) AS checksum_failures,\n       extract(epoch FROM r.finished_at - r.started_at) AS wall_s,\n       r.host, r.run_id, r.results_dir\nFROM runs r LEFT JOIN queries q USING (run_id)\nWHERE $__timeFilter(r.started_at) AND r.suite IN ($suite) AND r.scale_factor IN ($scale_factor) AND r.benchmark_type IN ($benchmark_type) AND r.run_id IN ($run) AND r.variant IN ($variant)\nGROUP BY r.run_id ORDER BY r.started_at DESC"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "failed"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "transparent",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 1
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "checksum_failures"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "transparent",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 1
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "wall_s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    },
+    {
+      "id": 20,
+      "type": "row",
+      "title": "Throughput sweeps",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 71,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "id": 16,
+          "type": "barchart",
+          "title": "Achieved throughput (successful req/s)",
+          "description": "Throughput (rps sweep) runs; filtered by time, suite, scale factor and variant only.",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "plume-bench-pg"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 72,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "plume-bench-pg"
+              },
+              "editorMode": "code",
+              "rawQuery": true,
+              "format": "table",
+              "rawSql": "SELECT t.target_rps::text AS target_rps, r.variant,\n       avg(t.ok / NULLIF(t.duration_s, 0)) AS achieved\nFROM throughput_runs t JOIN runs r USING (run_id)\nWHERE $__timeFilter(r.started_at) AND r.suite IN ($suite) AND r.scale_factor IN ($scale_factor) AND r.benchmark_type = 'throughput' AND r.variant IN ($variant)\nGROUP BY t.target_rps, r.variant ORDER BY t.target_rps, r.variant"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "unit": "reqps"
+            },
+            "overrides": []
+          },
+          "options": {
+            "orientation": "vertical",
+            "groupWidth": 0.75,
+            "barWidth": 0.9,
+            "showValue": "never",
+            "stacking": "none",
+            "xTickLabelRotation": 0,
+            "xTickLabelSpacing": 0,
+            "legend": {
+              "showLegend": true,
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "transformations": [
+            {
+              "id": "groupingToMatrix",
+              "options": {
+                "rowField": "target_rps",
+                "columnField": "variant",
+                "valueField": "achieved",
+                "emptyValue": "null"
+              }
+            }
+          ]
+        },
+        {
+          "id": 17,
+          "type": "barchart",
+          "title": "Failed requests",
+          "description": "Throughput (rps sweep) runs; filtered by time, suite, scale factor and variant only.",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "plume-bench-pg"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 72,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "plume-bench-pg"
+              },
+              "editorMode": "code",
+              "rawQuery": true,
+              "format": "table",
+              "rawSql": "SELECT t.target_rps::text AS target_rps, r.variant,\n       sum(t.failed)::float / NULLIF(sum(t.ok + t.failed), 0) AS failed\nFROM throughput_runs t JOIN runs r USING (run_id)\nWHERE $__timeFilter(r.started_at) AND r.suite IN ($suite) AND r.scale_factor IN ($scale_factor) AND r.benchmark_type = 'throughput' AND r.variant IN ($variant)\nGROUP BY t.target_rps, r.variant ORDER BY t.target_rps, r.variant"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "unit": "percentunit"
+            },
+            "overrides": []
+          },
+          "options": {
+            "orientation": "vertical",
+            "groupWidth": 0.75,
+            "barWidth": 0.9,
+            "showValue": "never",
+            "stacking": "none",
+            "xTickLabelRotation": 0,
+            "xTickLabelSpacing": 0,
+            "legend": {
+              "showLegend": true,
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "transformations": [
+            {
+              "id": "groupingToMatrix",
+              "options": {
+                "rowField": "target_rps",
+                "columnField": "variant",
+                "valueField": "failed",
+                "emptyValue": "null"
+              }
+            }
+          ]
+        },
+        {
+          "id": 18,
+          "type": "barchart",
+          "title": "Latency p50",
+          "description": "Throughput (rps sweep) runs; filtered by time, suite, scale factor and variant only.",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "plume-bench-pg"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 80,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "plume-bench-pg"
+              },
+              "editorMode": "code",
+              "rawQuery": true,
+              "format": "table",
+              "rawSql": "SELECT t.target_rps::text AS target_rps, r.variant,\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY s.latency_ms) AS p50\nFROM samples s JOIN runs r USING (run_id)\nJOIN throughput_runs t ON t.run_id = s.run_id AND t.sub_run = s.sub_run\nWHERE $__timeFilter(r.started_at) AND r.suite IN ($suite) AND r.scale_factor IN ($scale_factor) AND r.benchmark_type = 'throughput' AND r.variant IN ($variant)\nGROUP BY t.target_rps, r.variant ORDER BY t.target_rps, r.variant"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "unit": "ms"
+            },
+            "overrides": []
+          },
+          "options": {
+            "orientation": "vertical",
+            "groupWidth": 0.75,
+            "barWidth": 0.9,
+            "showValue": "never",
+            "stacking": "none",
+            "xTickLabelRotation": 0,
+            "xTickLabelSpacing": 0,
+            "legend": {
+              "showLegend": true,
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "transformations": [
+            {
+              "id": "groupingToMatrix",
+              "options": {
+                "rowField": "target_rps",
+                "columnField": "variant",
+                "valueField": "p50",
+                "emptyValue": "null"
+              }
+            }
+          ]
+        },
+        {
+          "id": 19,
+          "type": "barchart",
+          "title": "Latency p99",
+          "description": "Throughput (rps sweep) runs; filtered by time, suite, scale factor and variant only.",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "plume-bench-pg"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 80,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "grafana-postgresql-datasource",
+                "uid": "plume-bench-pg"
+              },
+              "editorMode": "code",
+              "rawQuery": true,
+              "format": "table",
+              "rawSql": "SELECT t.target_rps::text AS target_rps, r.variant,\n       percentile_cont(0.99) WITHIN GROUP (ORDER BY s.latency_ms) AS p99\nFROM samples s JOIN runs r USING (run_id)\nJOIN throughput_runs t ON t.run_id = s.run_id AND t.sub_run = s.sub_run\nWHERE $__timeFilter(r.started_at) AND r.suite IN ($suite) AND r.scale_factor IN ($scale_factor) AND r.benchmark_type = 'throughput' AND r.variant IN ($variant)\nGROUP BY t.target_rps, r.variant ORDER BY t.target_rps, r.variant"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "unit": "ms"
+            },
+            "overrides": []
+          },
+          "options": {
+            "orientation": "vertical",
+            "groupWidth": 0.75,
+            "barWidth": 0.9,
+            "showValue": "never",
+            "stacking": "none",
+            "xTickLabelRotation": 0,
+            "xTickLabelSpacing": 0,
+            "legend": {
+              "showLegend": true,
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            }
+          },
+          "transformations": [
+            {
+              "id": "groupingToMatrix",
+              "options": {
+                "rowField": "target_rps",
+                "columnField": "variant",
+                "valueField": "p99",
+                "emptyValue": "null"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

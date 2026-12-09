@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: plume-bench
+    folder: Plume
+    type: file
+    # UI edits are allowed for experimenting but are overwritten on restart;
+    # export the dashboard JSON into ../dashboards/ to keep them.
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards

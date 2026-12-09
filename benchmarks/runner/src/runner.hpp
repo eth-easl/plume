@@ -12,6 +12,7 @@
 
 #include <cpr/cpr.h>
 
+#include <chrono>
 #include <cstdint>
 #include <iostream>
 #include <memory>
@@ -60,6 +61,8 @@ class Runner {
     void StartNextRun();
 
     Result<void> ExportResults();
+    // Machine-readable <resultsPrefix>/runs/<runId>.json (consumed by benchmarks/grafana/ingest.py).
+    Result<void> ExportJson() const;
 
     template <typename... Args>
     void LogDebug(Args &&...args) const {
@@ -72,7 +75,19 @@ class Runner {
         (std::cout << ... << args) << std::endl;
     }
 
+    // Outcome of one rps step of a throughput sweep (index == run index in Invocation::run_starts).
+    struct ThroughputRun {
+        double rps;
+        size_t ok;
+        size_t failed;
+        double duration_s;
+    };
+
     BenchmarkConfig config_;
+    std::string run_id_;
+    std::chrono::system_clock::time_point started_at_;
+    std::chrono::system_clock::time_point finished_at_;
+    std::vector<ThroughputRun> throughput_runs_;
     std::vector<Invocation> invocations_;
     std::unordered_map<std::string, size_t> by_key_; // dedup key -> invocations_ index
     std::optional<ChecksumFile> checksum_file_;      // loaded from config_.checksum_path, if set

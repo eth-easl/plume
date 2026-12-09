@@ -43,6 +43,8 @@ Plain `.sql` files under `<suite>/queries/`, referencing tables as `[table]` pla
 | `dynamicFilterMaxChainDepth` | Maximum length of a chain of dynamic filters. |
 | `adaptive`, `maxPlanningRounds`, `adaptivePolicy` | Adaptive multi-round planning (default off; `adaptivePolicy`: `scans_first` or `emit_all`). |
 | `scaleFactor` | Scale-factor label used to look up expected checksums (trace mode uses its own column). |
+| `runTag` | Label written to the run file that groups runs on the dashboard (default: `adaptive`/`static`). |
+| `suite` | Suite label for the run file (default: parent dir name of `queryStoragePrefix`, e.g. `tpch`). |
 | `checksumFile` | Path to checksum file for correctness checking (empty => no checks, see Correctness Checking below). |
 | `benchmarkConfig` | Type-specific settings (see Benchmark types). |
 
@@ -59,4 +61,4 @@ python3 runner/scripts/generate_checksums.py tpch/config/local_single_sf10.json
 
 ## Output
 
-A per-query summary table on the console. With `resultsPrefix` set, also writes `planning.txt`, `timings.txt` (latencies, or per-rps runs for a throughput sweep) under that directory, plus `traces.plmt.gz` (gzip-compressed binary Dandelion execution traces) if Dandelion returned traces. Trace benchmarks further output a `trace_results.txt` file.
+A per-query summary table on the console. With `resultsPrefix` set, also writes `planning.txt`, `timings.txt` (latencies, or per-rps runs for a throughput sweep) and `runs/<runId>.json` (everything above plus run metadata and the planner config; one file per run, picked up automatically by the [Grafana dashboard](grafana/README.md)) under that directory, plus `traces.plmt.gz` (gzip-compressed binary Dandelion execution traces) if Dandelion returned traces. Trace benchmarks further output a `trace_results.txt` file.
