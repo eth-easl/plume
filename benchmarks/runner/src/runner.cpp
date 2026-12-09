@@ -7,15 +7,21 @@
 #include "plume/parser/compile.hpp"
 
 #include <cpr/cpr.h>
+#include <nlohmann/json.hpp>
+
+#include <unistd.h>
 
 #include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <numeric>
+#include <random>
 #include <thread>
 
 namespace fs = std::filesystem;
@@ -87,6 +93,62 @@ std::string QueryStem(const std::string &query_file) {
     return fs::path(query_file).stem().string();
 }
 
+std::string FormatUtc(std::chrono::system_clock::time_point tp, const char *fmt) {
+    std::time_t t = std::chrono::system_clock::to_time_t(tp);
+    std::tm tm{};
+    gmtime_r(&t, &tm);
+    char buf[64];
+    std::strftime(buf, sizeof(buf), fmt, &tm);
+    return buf;
+}
+
+std::string Iso8601(std::chrono::system_clock::time_point tp) {
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(tp.time_since_epoch()).count() % 1000;
+    char frac[8];
+    std::snprintf(frac, sizeof(frac), ".%03lldZ", static_cast<long long>(ms));
+    return FormatUtc(tp, "%Y-%m-%dT%H:%M:%S") + frac;
+}
+
+// Unique, sortable run id, e.g. "20261209T141503Z-3fa9c2".
+std::string MakeRunId(std::chrono::system_clock::time_point tp) {
+    std::random_device rd;
+    char suffix[8];
+    std::snprintf(suffix, sizeof(suffix), "-%06x", rd() & 0xffffffu);
+    return FormatUtc(tp, "%Y%m%dT%H%M%SZ") + suffix;
+}
+
+std::string Hostname() {
+    char buf[256] = {};
+    if (gethostname(buf, sizeof(buf) - 1) != 0) {
+        return "";
+    }
+    return buf;
+}
+
+nlohmann::json PlannerConfigJson(const plan::PlannerConfig &c) {
+    return {
+        {"projectionPushdown", c.projection_pushdown},
+        {"filterPushdown", c.filter_pushdown},
+        {"preAggregate", c.early_aggregation},
+        {"optimizeRemoteFetching", c.optimize_remote_fetching},
+        {"dynamicFilter", c.dynamic_filter},
+        {"maxSplits", c.max_splits},
+        {"targetRowsPerSplit", c.target_rows_per_split},
+        {"maxRegionSize", c.max_region_bytes},
+        {"coalesceDistance", c.coalesce_distance},
+        {"dynamicFilterMaxMatchFraction", c.dynamic_filter_max_match_fraction},
+        {"dynamicFilterSelectivityThreshold", c.dynamic_filter_selectivity_threshold},
+        {"dynamicFilterMaxRowgroupCoverage", c.dynamic_filter_max_rowgroup_coverage},
+        {"dynamicFilterMaxValues", c.dynamic_filter_max_values},
+        {"dynamicFilterBloomBitsPerKey", c.dynamic_filter_bloom_bits_per_key},
+        {"dynamicFilterMaxBloomBytes", c.dynamic_filter_max_bloom_bytes},
+        {"dynamicFilterMaxChainDepth", c.dynamic_filter_max_chain_depth},
+        {"adaptive", c.adaptive},
+        {"maxPlanningRounds", c.max_planning_rounds},
+        {"adaptivePolicy", c.adaptive_policy},
+    };
+}
+
 } // namespace
 
 Runner::Runner(BenchmarkConfig config) : config_(std::move(config)), db_(nullptr), con_(db_),
@@ -97,6 +159,8 @@ Runner::Runner(BenchmarkConfig config) : config_(std::move(config)), db_(nullptr
 }
 
 Result<void> Runner::Run() {
+    started_at_ = std::chrono::system_clock::now();
+    run_id_ = MakeRunId(started_at_);
     if (!config_.checksum_path.empty()) {
         TRY(auto cf, ChecksumFile::FromJsonFile(config_.checksum_path));
         checksum_file_ = std::move(cf);
@@ -124,6 +188,7 @@ Result<void> Runner::Run() {
         status = RunTrace(std::get<TraceConfig>(config_.bench));
         break;
     }
+    finished_at_ = std::chrono::system_clock::now();
 
     TRYV(ExportResults());
 
@@ -330,6 +395,7 @@ Result<void> Runner::RunThroughput(const ThroughputConfig &tc) {
         }
         
         double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        throughput_runs_.push_back({rps, ok, failed, secs});
         LogInfo("   > completed ", ok, " ok, ", failed, " failed in ", secs, " s (", (ok / secs), " req/s successful)");
         if (ok == 0) {
             LogInfo("   > Found no successful invocation -> stopping sweep.");
@@ -494,7 +560,8 @@ Result<void> Runner::ExportResults() {
             std::cout << "\t-\t-\t-";
         }
         if (checksum_file_) {
-            std::cout << "\t" << (inv.num_invocations - inv.checksum_failures) << "/" << inv.num_invocations;
+            // latencies_ms only holds responses that arrived and passed the checksum.
+            std::cout << "\t" << inv.latencies_ms.size() << "/" << inv.num_invocations;
         }
         std::cout << "\n";
 
@@ -565,6 +632,9 @@ Result<void> Runner::ExportResults() {
 
     LogInfo("Wrote timings.txt, planning.txt to ", config_.results_prefix);
 
+    TRYV(ExportJson());
+    LogInfo("Wrote runs/", run_id_, ".json to ", config_.results_prefix);
+
     // <name>.ddsl (a file per invocation containing the dandelion composition)
     for (const auto &inv : invocations_) {
         const std::string path = config_.results_prefix + "/" + inv.name + ".ddsl";
@@ -580,6 +650,94 @@ Result<void> Runner::ExportResults() {
     if (traces_ && !traces_->Empty()) {
         TRYV(traces_->ExportToFile(config_.results_prefix + "/traces.plmt.gz"));
         LogInfo("Wrote ", traces_->Len(), " traces to traces.plmt.gz");
+    }
+    return Ok();
+}
+
+Result<void> Runner::ExportJson() const {
+    using nlohmann::json;
+
+    json bench;
+    switch (config_.type) {
+    case BenchmarkConfig::Type::kSingle:
+        bench = {{"repetitions", std::get<SingleConfig>(config_.bench).repetitions}};
+        break;
+    case BenchmarkConfig::Type::kThroughput: {
+        const auto &tc = std::get<ThroughputConfig>(config_.bench);
+        bench = {{"query", tc.query}, {"rpsValues", tc.rps_values}, {"durationSec", tc.duration_s}};
+        break;
+    }
+    case BenchmarkConfig::Type::kTrace: {
+        const auto &trc = std::get<TraceConfig>(config_.bench);
+        bench = {{"path", trc.path}, {"closedLoop", trc.closed_loop}};
+        break;
+    }
+    }
+
+    static constexpr const char *kTypeNames[] = {"single", "throughput", "trace"};
+
+    json invocations = json::array();
+    for (const auto &inv : invocations_) {
+        invocations.push_back({
+            {"name", inv.name},
+            {"planningMs", inv.planning_ms},
+            {"numInvocations", inv.num_invocations},
+            {"checksumFailures", inv.checksum_failures},
+            {"hasChecksum", inv.expected_checksum.has_value()},
+            {"latenciesMs", inv.latencies_ms},
+            {"runStarts", inv.run_starts},
+        });
+    }
+
+    json throughput_runs = json::array();
+    for (const auto &tr : throughput_runs_) {
+        throughput_runs.push_back(
+            {{"rps", tr.rps}, {"ok", tr.ok}, {"failed", tr.failed}, {"durationS", tr.duration_s}});
+    }
+
+    json out = {
+        {"schemaVersion", 1},
+        {"runId", run_id_},
+        {"startedAt", Iso8601(started_at_)},
+        {"finishedAt", Iso8601(finished_at_)},
+        {"host", Hostname()},
+        {"configPath", config_.config_path},
+        {"configName", fs::path(config_.config_path).stem().string()},
+        {"suite", config_.suite},
+        {"tag", config_.run_tag},
+        {"benchmarkType", kTypeNames[static_cast<int>(config_.type)]},
+        {"scaleFactor", config_.scale_factor},
+        {"dandelionUrl", config_.dandelion_url},
+        {"resultsPrefix", config_.results_prefix},
+        {"plannerConfig", PlannerConfigJson(config_.planner_config)},
+        {"benchmarkConfig", std::move(bench)},
+        {"invocations", std::move(invocations)},
+        {"throughputRuns", std::move(throughput_runs)},
+    };
+
+    // One file per run, so later runs into the same resultsPrefix don't overwrite it. Written to a
+    // temp file and renamed so a concurrent ingester (ingest.py --watch) never sees a partial file.
+    const fs::path dir = fs::path(config_.results_prefix) / "runs";
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    if (ec) {
+        return Error("Could not create '" + dir.string() + "': " + ec.message());
+    }
+    const fs::path path = dir / (run_id_ + ".json");
+    const fs::path tmp = dir / ("." + run_id_ + ".json.tmp");
+    {
+        std::ofstream f(tmp, std::ios::trunc);
+        if (!f) {
+            return Error("Could not write '" + tmp.string() + "'");
+        }
+        f << out.dump(2) << "\n";
+        if (!f.flush()) {
+            return Error("Could not write '" + tmp.string() + "'");
+        }
+    }
+    fs::rename(tmp, path, ec);
+    if (ec) {
+        return Error("Could not rename '" + tmp.string() + "' to '" + path.string() + "': " + ec.message());
     }
     return Ok();
 }

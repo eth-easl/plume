@@ -1,0 +1,25 @@
+{
+    "benchmarkType": "single",
+    "queries": ["q1.sql", "q2.sql", "q3.sql", "q4.sql", "q5.sql", "q6.sql", "q7.sql", "q8.sql",
+                "q9.sql", "q10.sql", "q11.sql", "q12.sql", "q13.sql", "q14.sql", "q15.sql",
+                "q16.sql", "q17.sql", "q18.sql", "q19.sql", "q20.sql", "q21.sql", "q22.sql"],
+    "queryStoragePrefix": "~/plume/benchmarks/tpch/queries",
+
+    "tablePathPrefix": "http://127.0.0.1:7777/tpch1",
+    "tablePathSuffix": ".parquet",
+    "scaleFactor": "sf1",
+    "checksumFile": "~/tpch_data/tpch1_checksums.json",
+
+    "dandelionUrl": "http://localhost:8080",
+    "requestTimeout": 30,
+    "resultsPrefix": "~/plume_results/tpch/local_single_sf1_adaptive",
+    "debugPrints": false,
+    "maxSplits": 12,
+    "targetRowsPerSplit": 131072,
+    "dynamicFilter": true,
+    "adaptive": true,
+    "maxPlanningRounds": 16,
+    "adaptivePolicy": "scans_first",
+
+    "benchmarkConfig": { "repetitions": 10 }
+}
