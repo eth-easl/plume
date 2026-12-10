@@ -466,6 +466,10 @@ std::string LogicalPlan::ToString() const {
         if (n.kind == NodeKind::EXCHANGE) {
             out << " partitions=" << n.AsExchange().partitions;
         }
+        if (n.kind == NodeKind::AGGREGATE && n.HasOp()) {
+            const auto phase = n.Op<exec::AggregateTemplate>().phase;
+            out << (phase == exec::AggregatePhase::PARTIAL ? " partial" : phase == exec::AggregatePhase::FINAL ? " final" : "");
+        }
         if (n.kind == NodeKind::MATERIALIZED) {
             out << " " << n.AsMaterialized().set_ident << " partitions=" << n.AsMaterialized().partitions;
         }
@@ -623,6 +627,10 @@ void LogicalPlan::Serialize(duckdb::Serializer &s) const {
             if (n.kind == NodeKind::MATERIALIZED) {
                 ns.WriteObject(109, "materialized", [&](duckdb::Serializer &os) { WriteMaterialized(os, n.AsMaterialized()); });
             }
+            const auto phase = n.HasOp() && n.Op().type == exec::OpType::AGGREGATE
+                                   ? n.Op<exec::AggregateTemplate>().phase
+                                   : exec::AggregatePhase::COMPLETE;
+            ns.WritePropertyWithDefault<uint8_t>(110, "aggregate_phase", static_cast<uint8_t>(phase), 0);
         });
     });
     s.WriteProperty(101, "root", renumbered.at(root));
@@ -660,6 +668,12 @@ LogicalPlan LogicalPlan::Deserialize(duckdb::Deserializer &d) {
             }
             if (n.kind == NodeKind::MATERIALIZED) {
                 nd.ReadObject(109, "materialized", [&](duckdb::Deserializer &od) { n.data = ReadMaterialized(od); });
+            }
+            const auto phase = nd.ReadPropertyWithExplicitDefault<uint8_t>(110, "aggregate_phase", 0);
+            if (phase != 0 && n.HasOp() && n.Op().type == exec::OpType::AGGREGATE) {
+                // Freshly deserialized: not shared with any other node yet.
+                std::static_pointer_cast<exec::AggregateTemplate>(n.OpPtr())->phase =
+                    static_cast<exec::AggregatePhase>(phase);
             }
             plan.Insert(std::move(n));
         });

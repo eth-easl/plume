@@ -198,8 +198,7 @@ Result<std::vector<SetMetadata>> GetSetMetadataInputs() {
         if (input.num_unknown_size == 0) {
             meta.num_bytes = input.known_size;
         }
-        // The summed row counts are carried as logical_size by the platform. 
-        // Only meaningful if no item is still unknown.
+        // The summed row counts are carried as logical_size by the platform.
         meta.num_rows = input.logical_size;
         
         meta_sets.push_back(std::move(meta));

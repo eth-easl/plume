@@ -858,6 +858,129 @@ TEST_CASE("adaptive: later rounds read the materialized outputs of earlier ones"
     CHECK(rows == DuckRows(con, sql));
 }
 
+namespace {
+
+// The phases of the aggregates a round's stages run.
+std::vector<exec::AggregatePhase> AggregatePhasesOf(const PhysicalPlan &plan) {
+    std::vector<exec::AggregatePhase> phases;
+    for (const auto &stage : plan.stages) {
+        for (const auto &op : stage->pipeline.operators) {
+            if (op->type == exec::OpType::AGGREGATE) {
+                phases.push_back(static_cast<const exec::AggregateTemplate &>(*op).phase);
+            }
+        }
+    }
+    return phases;
+}
+
+// The phases of the aggregates left in a logical plan.
+std::vector<exec::AggregatePhase> AggregatePhasesOf(const LogicalPlan &plan) {
+    std::vector<exec::AggregatePhase> phases;
+    for (NodeId n : plan.TopologicalOrder()) {
+        if (plan[n].kind == NodeKind::AGGREGATE) {
+            phases.push_back(plan[n].Op<exec::AggregateTemplate>().phase);
+        }
+    }
+    return phases;
+}
+
+duckdb::Connection MakeBigDb(duckdb::DuckDB &db) {
+    duckdb::Connection con(db);
+    con.Query("CREATE TABLE big(g INTEGER, v INTEGER)");
+    con.Query("INSERT INTO big SELECT (i % 5), i FROM range(2000) t(i)");
+    return con;
+}
+
+}
+
+TEST_CASE("adaptive: an aggregate a later round runs pre-aggregates in its input's round") {
+    duckdb::DuckDB db(nullptr);
+    auto con = MakeBigDb(db);
+    using P = exec::AggregatePhase;
+    for (const std::string sql : {"SELECT g, sum(v), count(*), avg(v), min(v) FROM big WHERE v > 10 GROUP BY g",
+                                  "SELECT sum(v), count(*), avg(v) FROM big WHERE v > 10"}) {
+        PlannerConfig cfg = Cfg(true, 4, 1);
+        cfg.adaptive = true;
+        LogicalPlan plan = BuildLogicalPlan(con, sql, cfg).unwrap();
+        MockRuntime runtime(con);
+
+        // Round 1: scan, filter and the partial aggregate, in the leaf stages.
+        auto first = PlanNext(plan, cfg).unwrap();
+        CHECK(AggregatePhasesOf(*first) == std::vector<P>{P::PARTIAL});
+        for (const auto &s : first->stages) {
+            CHECK(s->IsLeaf());
+        }
+        runtime.RunRound(*first);
+        CHECK(first->output_stages.size() == 1);
+        const RuntimeStats st = runtime.StatsOf(first->output_stages[0]);
+        CHECK(st.rows <= 5 * 4); // at most every group once per split, not ~2000 filtered rows
+        plan.SetRuntimeStats(first->OutputName(first->output_stages[0]), st).unwrap();
+
+        // Only the final aggregate is left, and it stays final through the planner's serialization.
+        CHECK(AggregatePhasesOf(plan) == std::vector<P>{P::FINAL});
+        auto bytes = SerializeToBuffer(plan);
+        plan = DeserializeFromBytes<LogicalPlan>(bytes.data(), bytes.size());
+        CHECK(AggregatePhasesOf(plan) == std::vector<P>{P::FINAL});
+
+        // Round 2 combines the partial results without splitting the aggregate again.
+        auto second = PlanNext(plan, cfg).unwrap();
+        CHECK(AggregatePhasesOf(*second) == std::vector<P>{P::FINAL});
+
+        auto rows = PlumeRows(RunAdaptive(con, sql, cfg));
+        auto expected = DuckRows(con, sql);
+        std::sort(rows.begin(), rows.end());
+        std::sort(expected.begin(), expected.end());
+        CHECK(rows == expected);
+    }
+}
+
+TEST_CASE("adaptive: aggregates that can't be split or have no partial phase stay in their round") {
+    duckdb::DuckDB db(nullptr);
+    auto con = MakeBigDb(db);
+    auto first_round = [&](const std::string &sql, bool pre_aggregate) {
+        PlannerConfig cfg = Cfg(pre_aggregate, 4, 1);
+        cfg.adaptive = true;
+        LogicalPlan plan = BuildLogicalPlan(con, sql, cfg).unwrap();
+        return PlanNext(plan, cfg).unwrap();
+    };
+    // first() has no partial phase; nor does any aggregate with early aggregation off.
+    CHECK(AggregatePhasesOf(*first_round("SELECT g, first(v) FROM big GROUP BY g", true)).empty());
+    CHECK(AggregatePhasesOf(*first_round("SELECT g, sum(v) FROM big GROUP BY g", false)).empty());
+    // An aggregate over a shared input: the input is stored once for all its readers.
+    const char *shared = "WITH t AS (SELECT g, v FROM big WHERE v > 10) "
+                         "SELECT * FROM (SELECT g, sum(v) FROM t GROUP BY g) a "
+                         "JOIN (SELECT g, max(v) FROM t GROUP BY g) b ON a.g = b.g";
+    auto plan = first_round(shared, true);
+    CHECK(AggregatePhasesOf(*plan).empty());
+    ExpectMatch(con, shared, false, {}, true, 4, 1, /*adaptive=*/true);
+}
+
+TEST_CASE("adaptive: an aggregate over a shared scan isn't pre-aggregated in the scan's round") {
+    // both reads of remote_orders share one scan, so the stage projecting it for the
+    // aggregate reads it gathered, serially. The aggregate stays in the next round's partitions.
+    duckdb::DuckDB db(nullptr);
+    auto con = MakeRemoteJoinDb(db, 1'000'000);
+    const std::string sql = "SELECT o_id, cust FROM plume_remote('remote_orders') WHERE o_id IN "
+                            "(SELECT max(o_id) FROM (SELECT o_id, cust FROM plume_remote('remote_orders')) t GROUP BY cust)";
+    PlannerConfig cfg = Cfg(true, 4, 1);
+    cfg.adaptive = true;
+    cfg.optimize_remote_fetching = true; // share the two scans
+    LogicalPlan plan = BuildLogicalPlan(con, sql, cfg).unwrap();
+    auto first = PlanNext(plan, cfg).unwrap();
+    CHECK(CountLeaves(*first, DataSourceType::REMOTE_PARQUET) == 1);
+    CHECK(AggregatePhasesOf(*first).empty());
+}
+
+TEST_CASE("static: plans split aggregates in one round, as before") {
+    duckdb::DuckDB db(nullptr);
+    auto con = MakeBigDb(db);
+    using P = exec::AggregatePhase;
+    auto plan = BuildPhysicalPlan(con, "SELECT g, sum(v) FROM big GROUP BY g", Cfg(true, 4, 1)).unwrap();
+    auto phases = AggregatePhasesOf(*plan);
+    std::sort(phases.begin(), phases.end());
+    CHECK((phases == std::vector<P>{P::PARTIAL, P::FINAL}));
+}
+
 // The held sets a composition's planner call passes on (its second input list).
 std::vector<std::string> PlannerHeldSets(const std::string &dsl) {
     const std::string call = "plume_planner (cfg = plcfg, plan_in = plan)(";
