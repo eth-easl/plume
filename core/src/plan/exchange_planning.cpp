@@ -1,11 +1,11 @@
 #include "plume/plan/planner_passes.hpp"
 
+#include "aggregate_phases.hpp"
+
 #include "plume/execution/operators/aggregate.hpp"
 #include "plume/execution/operators/join.hpp"
 #include "plume/execution/operators/projection.hpp"
 #include "plume/execution/operators/window.hpp"
-
-#include "duckdb/common/types/decimal.hpp"
 
 #include <algorithm>
 #include <unordered_map>
@@ -53,28 +53,6 @@ bool ProbeKeysCount(exec::JoinKind kind) {
 bool BuildKeysCount(exec::JoinKind kind) {
     using K = exec::JoinKind;
     return kind == K::INNER || kind == K::RIGHT || kind == K::RIGHT_SEMI || kind == K::RIGHT_ANTI;
-}
-
-bool CanSplitIntoPhases(const exec::AggregateTemplate &agg) {
-    for (const auto &spec : agg.aggregates) {
-        const std::string &f = spec.func_name;
-        if (spec.distinct || (f != "sum" && f != "sum_no_overflow" && f != "count" && f != "count_star" &&
-                              f != "min" && f != "max" && f != "avg")) {
-            return false;
-        }
-    }
-    return true;
-}
-
-// Result type of DuckDB's sum over an avg argument.
-ColumnType AvgSumType(const ColumnType &arg) {
-    if (arg.id == TypeId::DOUBLE) {
-        return ColumnType{TypeId::DOUBLE};
-    }
-    if (arg.id == TypeId::DECIMAL) {
-        return ColumnType{TypeId::DECIMAL, duckdb::Decimal::MAX_WIDTH_DECIMAL, arg.decimal_scale};
-    }
-    return ColumnType{TypeId::HUGEINT};
 }
 
 Column ComputedColumn(std::string name, ColumnType type) {
@@ -353,6 +331,9 @@ private:
         const Node &node = graph_[a];
         const auto &agg = node.Op<exec::AggregateTemplate>();
         const NodeId input = node.inputs[0];
+        if (agg.phase == exec::AggregatePhase::PARTIAL) {
+            return Ok(); // pre-aggregates each partition of its input, in its input's stage
+        }
 
         std::vector<ColumnId> group_columns;
         for (const auto &g : agg.group_keys) {
@@ -370,7 +351,7 @@ private:
                 return Ok();
             }
         }
-        if (cfg_.early_aggregation && CanSplitIntoPhases(agg)) {
+        if (agg.phase == exec::AggregatePhase::COMPLETE && cfg_.early_aggregation && CanSplitIntoPhases(agg)) {
             return SplitIntoPhases(a);
         }
 
@@ -382,11 +363,17 @@ private:
         }
         const bool has_distinct = std::any_of(agg.aggregates.begin(), agg.aggregates.end(),
                                               [](const exec::AggregateSpec &s) { return s.distinct; });
+        std::optional<uint64_t> groups = node.estimated_rows;
+        if (agg.phase == exec::AggregatePhase::FINAL && graph_[input].kind == NodeKind::MATERIALIZED &&
+            graph_[input].estimated_rows) {
+            // The partial results were counted: there are no more groups than partial rows.
+            groups = std::min(groups.value_or(UINT64_MAX), *graph_[input].estimated_rows);
+        }
         uint32_t splits = cfg_.max_splits;
         if (has_distinct && graph_[input].estimated_rows) {
             splits = Splits(*graph_[input].estimated_rows * 8);
-        } else if (!has_distinct && node.estimated_rows) {
-            splits = Splits(*node.estimated_rows);
+        } else if (!has_distinct && groups) {
+            splits = Splits(*groups);
         }
         TRY(auto exchange, AddExchange(input, group_columns, splits));
         graph_.SetInput(a, 0, exchange);
@@ -422,119 +409,15 @@ private:
 
     // partial aggregate -> exchange by the group keys -> final aggregate (-> finishing projection)
     Result<void> SplitIntoPhases(NodeId a) {
-        const Node original = graph_[a];
-        const auto &agg = original.Op<exec::AggregateTemplate>();
-        const NodeId input = original.inputs[0];
-        const size_t num_groups = agg.group_keys.size();
-
-        auto partial = std::make_shared<exec::AggregateTemplate>();
-        auto final_agg = std::make_shared<exec::AggregateTemplate>();
-        Node partial_node;
-        partial_node.kind = NodeKind::AGGREGATE;
-        partial_node.inputs = {input};
-        Node final_node;
-        final_node.kind = NodeKind::AGGREGATE;
-        final_node.estimated_rows = original.estimated_rows;
-
-        std::unordered_set<ColumnId> used;
-        std::vector<ColumnId> exchange_keys;
-        for (size_t i = 0; i < num_groups; i++) {
-            const auto &g = agg.group_keys[i];
-            const bool passes = g.kind == expr::ExprKind::REFERENCE && used.insert(g.ref_index).second;
-            const ColumnId pid = passes ? static_cast<ColumnId>(g.ref_index) : graph_.NewColumn();
-            partial->group_keys.push_back(g);
-            partial_node.columns.push_back({pid, original.columns[i].info});
-            final_agg->group_keys.push_back(expr::ExprNode::Reference(pid, g.return_type));
-            final_node.columns.push_back(original.columns[i]);
-            exchange_keys.push_back(pid);
-        }
-
-        const ColumnType kHugeint{TypeId::HUGEINT};
-        const ColumnType kInt64{TypeId::INT64};
-        const ColumnType kDouble{TypeId::DOUBLE};
-        auto add_partial = [&](exec::AggregateSpec spec) {
-            const ColumnId id = graph_.NewColumn();
-            partial_node.columns.push_back({id, ComputedColumn(spec.func_name, spec.return_type)});
-            partial->aggregates.push_back(std::move(spec));
-            return id;
-        };
-        auto add_combine = [&](const std::string &func, ColumnType type, ColumnId arg, ColumnType arg_type) {
-            const ColumnId id = graph_.NewColumn();
-            final_node.columns.push_back({id, ComputedColumn(func, type)});
-            final_agg->aggregates.push_back({func, type, {expr::ExprNode::Reference(arg, arg_type)}});
-            return id;
-        };
-
-        std::vector<expr::ExprNode> finals;
-        bool needs_projection = false;
-        for (const auto &spec : agg.aggregates) {
-            const std::string &f = spec.func_name;
-            if (f == "sum" || f == "sum_no_overflow" || f == "min" || f == "max") {
-                // Self-combining and type-preserving; sum_no_overflow only takes INT32/INT64-backed input.
-                const ColumnId p = add_partial({f, spec.return_type, spec.arguments});
-                const ColumnId c = add_combine(f == "sum_no_overflow" ? "sum" : f, spec.return_type, p,
-                                               spec.return_type);
-                finals.push_back(expr::ExprNode::Reference(c, spec.return_type));
-            } else if (f == "count" || f == "count_star") {
-                // The sum of counts widens to HUGEINT: cast back to the count's type.
-                const ColumnId p = add_partial({f, spec.return_type, spec.arguments});
-                const ColumnId c = add_combine("sum", kHugeint, p, spec.return_type);
-                finals.push_back(expr::ExprNode::Cast(expr::ExprNode::Reference(c, kHugeint), spec.return_type, false));
-                needs_projection = true;
-            } else {
-                // avg = sum / count, summed exactly and only divided as DOUBLE at the end.
-                const ColumnType sum_type = AvgSumType(spec.arguments.at(0).return_type);
-                const ColumnId ps = add_partial({"sum", sum_type, spec.arguments});
-                const ColumnId pc = add_partial({"count", kInt64, spec.arguments});
-                const ColumnId cs = add_combine("sum", sum_type, ps, sum_type);
-                const ColumnId cc = add_combine("sum", kHugeint, pc, kInt64);
-                auto num = sum_type.id == TypeId::DOUBLE
-                               ? expr::ExprNode::Reference(cs, kDouble)
-                               : expr::ExprNode::Cast(expr::ExprNode::Reference(cs, sum_type), kDouble, false);
-                auto den = expr::ExprNode::Cast(expr::ExprNode::Reference(cc, kHugeint), kDouble, false);
-                auto quotient = expr::ExprNode::Function("/", kDouble, {std::move(num), std::move(den)});
-                finals.push_back(spec.return_type.id == TypeId::DOUBLE
-                                     ? std::move(quotient)
-                                     : expr::ExprNode::Cast(std::move(quotient), spec.return_type, false));
-                needs_projection = true;
-            }
-        }
-
-        if (!needs_projection) {
-            // The combines produce the aggregates directly: give them the original ids.
-            for (size_t i = num_groups; i < final_node.columns.size(); i++) {
-                final_node.columns[i] = original.columns[i];
-            }
-        }
-
-        partial_node.data = SharedOpTempl(std::move(partial));
-        TRY(const NodeId partial_id, graph_.AddNode(std::move(partial_node)));
+        const Node &original = graph_[a];
+        const size_t num_groups = original.Op<exec::AggregateTemplate>().group_keys.size();
         const uint32_t splits = num_groups == 0 ? 1
                                 : original.estimated_rows ? Splits(*original.estimated_rows)
                                                           : cfg_.max_splits;
-        TRY(const NodeId exchange, AddExchange(partial_id, exchange_keys, splits));
-        final_node.inputs = {exchange};
-        final_node.data = SharedOpTempl(std::move(final_agg));
-        TRY(NodeId last, graph_.AddNode(std::move(final_node)));
-
-        if (needs_projection) {
-            auto proj = std::make_shared<exec::ProjectionTemplate>();
-            for (size_t i = 0; i < num_groups; i++) {
-                proj->projections.push_back(
-                    expr::ExprNode::Reference(original.columns[i].id, original.columns[i].info.type));
-            }
-            for (auto &e : finals) {
-                proj->projections.push_back(std::move(e));
-            }
-            Node finish;
-            finish.kind = NodeKind::PROJECTION;
-            finish.inputs = {last};
-            finish.columns = original.columns;
-            finish.estimated_rows = original.estimated_rows;
-            finish.data = SharedOpTempl(std::move(proj));
-            TRY(last, graph_.AddNode(std::move(finish)));
-        }
-        graph_.Overwrite(a, last);
+        TRY(const AggregatePhases phases, AddAggregatePhases(graph_, a));
+        TRY(const NodeId exchange, AddExchange(phases.partial, phases.keys, splits));
+        graph_.SetInput(phases.final, 0, exchange);
+        graph_.Overwrite(a, phases.last);
         distributions_.erase(a);
         return Ok();
     }

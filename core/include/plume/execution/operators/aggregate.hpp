@@ -25,9 +25,17 @@ struct AggregateSpec {
     static AggregateSpec Deserialize(duckdb::Deserializer &d);
 };
 
+// Which part of a (possibly split) aggregation an aggregate computes.
+enum class AggregatePhase : uint8_t {
+    COMPLETE = 0, // the whole aggregation
+    PARTIAL = 1,  // pre-aggregates the rows of one input partition, in its input's stage
+    FINAL = 2,    // combines the partial results of all partitions
+};
+
 struct AggregateTemplate : OperatorTemplate {
     std::vector<AggregateSpec> aggregates;
     std::vector<expr::ExprNode> group_keys;
+    AggregatePhase phase = AggregatePhase::COMPLETE;
 
     AggregateTemplate() : OperatorTemplate(OpType::AGGREGATE) {}
     AggregateTemplate(std::vector<AggregateSpec> aggregates, std::vector<expr::ExprNode> group_keys = {})

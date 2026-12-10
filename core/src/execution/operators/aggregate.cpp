@@ -73,6 +73,7 @@ AggregateSpec AggregateSpec::Deserialize(duckdb::Deserializer &d) {
 bool AggregateTemplate::Equals(const OperatorTemplate &other) const {
     if (other.type != type) return false;
     auto &o = static_cast<const AggregateTemplate &>(other);
+    if (phase != o.phase) return false;
     if (aggregates.size() != o.aggregates.size()) return false;
     for (size_t i = 0; i < aggregates.size(); i++) {
         if (!aggregates[i].Equals(o.aggregates[i])) return false;

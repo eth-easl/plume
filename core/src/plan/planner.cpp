@@ -4,6 +4,8 @@
 #include "plume/plan/dynamic_filter_candidates.hpp"
 #include "plume/plan/planner_passes.hpp"
 
+#include "aggregate_phases.hpp"
+
 #include <algorithm>
 
 namespace plume::plan {
@@ -24,6 +26,49 @@ std::vector<bool> CloseUnderInputs(const LogicalPlan &plan, const std::vector<No
         stack.insert(stack.end(), plan[n].inputs.begin(), plan[n].inputs.end());
     }
     return frontier;
+}
+
+// Whether the stage computing `n` reads a node other nodes read too: through a gather,
+// serially (shared nodes' direct readers do).
+bool ReadsSharedNode(const LogicalPlan &plan, NodeId n) {
+    while (true) {
+        if (plan.Consumers()[n].size() > 1) {
+            return true;
+        }
+        const NodeKind kind = plan[n].kind;
+        if (kind != NodeKind::FILTER && kind != NodeKind::PROJECTION && kind != NodeKind::EXPAND) {
+            return false; // a scan, a stored set or a stage of its own
+        }
+        n = plan[n].inputs[0];
+    }
+}
+
+// Splits every aggregate a later round computes over the output of a node in `frontier` into
+// partial and final phases, and adds the partial one to `proposal`: this round pre-aggregates
+// each of its partitions, so the round stores (and the next one reads) the partial results
+// instead of the aggregate's whole input. Not done where this round reads the input serially
+// (`ReadsSharedNode`): the next round aggregates it in parallel. Returns whether it split any.
+Result<bool> PullPartialAggregates(LogicalPlan &plan, const std::vector<bool> &frontier,
+        std::vector<NodeId> &proposal) {
+    bool split = false;
+    const std::vector<NodeId> order = plan.TopologicalOrder();
+    for (NodeId a : order) {
+        const Node &node = plan[a];
+        if (frontier[a] || node.kind != NodeKind::AGGREGATE) {
+            continue;
+        }
+        const auto &agg = node.Op<exec::AggregateTemplate>();
+        const NodeId input = node.inputs[0];
+        if (agg.phase != exec::AggregatePhase::COMPLETE || !CanSplitIntoPhases(agg) || !frontier[input] ||
+            plan[input].kind == NodeKind::MATERIALIZED || ReadsSharedNode(plan, input)) {
+            continue;
+        }
+        TRY(const AggregatePhases phases, AddAggregatePhases(plan, a));
+        plan.Overwrite(a, phases.last);
+        proposal.push_back(phases.partial);
+        split = true;
+    }
+    return split;
 }
 
 // Determines the frontier nodes that have outputs consumed by nodes that are not yet lowered.
@@ -75,7 +120,13 @@ Result<std::unique_ptr<PhysicalPlan>> PlanNext(LogicalPlan &plan, const PlannerC
     if (proposal.empty()) {
         proposal = EmitAllPolicy().SelectFrontier(plan, cfg);
     }
-    const std::vector<bool> frontier = CloseUnderInputs(plan, proposal);
+    std::vector<bool> frontier = CloseUnderInputs(plan, proposal);
+    if (cfg.early_aggregation) {
+        TRY(const bool split, PullPartialAggregates(plan, frontier, proposal));
+        if (split) {
+            frontier = CloseUnderInputs(plan, proposal);
+        }
+    }
 
     plan.dynamic_filters.clear();
     if (cfg.dynamic_filter) {
