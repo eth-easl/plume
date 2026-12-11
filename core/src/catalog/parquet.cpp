@@ -2,7 +2,6 @@
 
 #include "plume/catalog/catalog.hpp"
 #include "plume/catalog/remote_resolver.hpp"
-#include "plume/common/serial.hpp"
 #include "plume/dandelion/api.hpp"
 #include "plume/dandelion/s3.hpp"
 #include "plume/parquet/metadata.hpp"
@@ -264,43 +263,22 @@ std::shared_ptr<DataSource> CreateRemoteParquetSource(std::string name, std::vec
     return pq_src;
 }
 
-ParquetPrepareInputs BuildParquetPrepareInputs(const RemoteParquetDataSource &src,
-        std::vector<uint32_t> projection, const ExprNode *pushed_filter,
-        std::vector<exec::DynamicFilterProbeSpec> dyn_filters, uint32_t num_splits, uint64_t coalesce_distance, uint64_t max_region_bytes) {
-    const bool has_dyn_filters = !dyn_filters.empty();
-    
-    parquet::ParquetConfig cfg;
-    cfg.num_splits = num_splits;
-    cfg.coalesce_distance = coalesce_distance;
-    cfg.max_region_size = max_region_bytes;
-    cfg.projection = std::move(projection);
-    if (pushed_filter) {
-        cfg.has_pushed_filter = true;
-        cfg.pushed_filter = *pushed_filter;
-    }
-    cfg.dynamic_filters = std::move(dyn_filters);
-    uint64_t rg_offset = 0;
-    for (const auto &meta : src.metadata) {
-        cfg.file_row_group_offsets.push_back(rg_offset);
-        rg_offset += meta.row_groups.size();
-    }
-
+dandelion::ParquetFooters BuildParquetFooters(const RemoteParquetDataSource &src, bool page_index) {
     // A file's page index bytes go in front of its footer.
-    const bool page_index = has_dyn_filters &&
+    page_index = page_index &&
         std::any_of(src.page_index_bytes.begin(), src.page_index_bytes.end(), [](const auto &b) { return !b.empty(); });
+    dandelion::ParquetFooters out;
     if (page_index) {
-        cfg.page_index_offsets.assign(src.footer_bytes.size(), 0);
-        cfg.page_index_sizes.assign(src.footer_bytes.size(), 0);
+        out.page_index_offsets.assign(src.footer_bytes.size(), 0);
+        out.page_index_sizes.assign(src.footer_bytes.size(), 0);
     }
-
-    ParquetPrepareInputs out;
     for (uint64_t i = 0; i < src.footer_bytes.size(); i++) {
         const auto &footer = src.footer_bytes[i];
         dandelion::BinaryData item;
         if (page_index && i < src.page_index_bytes.size()) {
             const auto &pi = src.page_index_bytes[i];
-            cfg.page_index_offsets[i] = src.page_index_offsets[i];
-            cfg.page_index_sizes[i] = pi.size();
+            out.page_index_offsets[i] = src.page_index_offsets[i];
+            out.page_index_sizes[i] = pi.size();
             item.assign(pi.begin(), pi.end());
         }
         item.insert(item.end(), footer.begin(), footer.end());
@@ -308,14 +286,10 @@ ParquetPrepareInputs BuildParquetPrepareInputs(const RemoteParquetDataSource &sr
         const std::string &url = src.paths[i];
         out.urls.push_back({i, "url", dandelion::BinaryData(url.begin(), url.end())});
     }
-
-    auto cfg_buf = SerializeToBuffer(cfg);
-    out.cfg.push_back({0, "config", dandelion::BinaryData(cfg_buf.data(), cfg_buf.data() + cfg_buf.size())});
-
     return out;
 }
 
-Result<ParquetStageInputs> BuildParquetStageInputs(const RemoteParquetDataSource &src,
+Result<dandelion::ParquetRegions> BuildParquetStageInputs(const RemoteParquetDataSource &src,
         const std::vector<uint32_t> &projection, const ExprNode *pushed_filter,
         uint32_t num_splits, uint64_t coalesce_distance, uint64_t max_region_bytes) {
     if (!src.schema) {
@@ -327,7 +301,7 @@ Result<ParquetStageInputs> BuildParquetStageInputs(const RemoteParquetDataSource
 
     const uint32_t num_files = static_cast<uint32_t>(src.metadata.size());
 
-    ParquetStageInputs out;
+    dandelion::ParquetRegions out;
     uint64_t region_key = 0;
     for (size_t i = 0; i < src.metadata.size(); i++) {
         const parquet::FileMeta &meta = src.metadata[i];

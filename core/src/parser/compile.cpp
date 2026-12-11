@@ -1,5 +1,6 @@
 #include "plume/parser/compile.hpp"
 
+#include "plume/catalog/composition_inputs.hpp"
 #include "plume/catalog/data_fetcher.hpp"
 #include "plume/catalog/parquet.hpp"
 #include "plume/catalog/plume_remote.hpp"
@@ -10,6 +11,7 @@
 #include "duckdb/main/connection.hpp"
 
 #include <map>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -21,15 +23,24 @@ using catalog::RemoteResolver;
 using catalog::ResolveAndRewriteSources;
 using catalog::SourceCatalog;
 
-Result<CompiledComposition> CompileQuery(duckdb::Connection &con, SourceCatalog &catalog, const std::string &sql,
-        const std::string &name, const ConverterConfig &config, size_t fetcher_threads) {
+Result<CompiledComposition> CompileQuery(duckdb::Connection &con, SourceCatalog &catalog, 
+        const std::string &sql, const std::string &name, const plan::PlannerConfig &config, 
+        size_t fetcher_threads) {
     TRY(std::string detected_sql, DetectFileSources(con, sql));
 
     RemoteResolver resolver(AutoFetcher(), fetcher_threads);
     TRY(std::string resolved_sql, ResolveAndRewriteSources(detected_sql, catalog, resolver));
 
     CompiledComposition out;
-    TRY(out.plan, BuildPhysicalPlan(con, resolved_sql, catalog, config));
+    std::optional<plan::LogicalPlan> remaining;
+    if (config.adaptive) {
+        TRY(auto first, PlanFirstRound(con, resolved_sql, config));
+        out.plan = std::move(first.plan);
+        remaining = std::move(first.remaining);
+        remaining->name = name;
+    } else {
+        TRY(out.plan, BuildPhysicalPlan(con, resolved_sql, config));
+    }
 
     struct PageIndexRequest {
         std::set<uint32_t> key_cols;
@@ -41,21 +52,21 @@ Result<CompiledComposition> CompileQuery(duckdb::Connection &con, SourceCatalog 
         if (!stage->IsLeaf() || !stage->PrunesByDynFilter()) {
             continue;
         }
-        auto &leaf = static_cast<LeafStage &>(*stage);
-        if (leaf.data_source->type != catalog::DataSourceType::REMOTE_PARQUET) {
+        auto &leaf = static_cast<plan::LeafStage &>(*stage);
+        if (leaf.scan->data_source->type != catalog::DataSourceType::REMOTE_PARQUET) {
             continue;
         }
 
-        auto &req = page_index_requests[static_cast<catalog::RemoteParquetDataSource *>(leaf.data_source.get())];
+        auto &req = page_index_requests[static_cast<catalog::RemoteParquetDataSource *>(leaf.scan->data_source.get())];
         for (const auto &in : leaf.dynamic_filter_inputs) {
             if (in.prune) {
                 req.key_cols.insert(in.file_column);
             }
         }
-        if (!leaf.projection || leaf.projection->empty()) {
+        if (!leaf.scan->projection || leaf.scan->projection->empty()) {
             req.all_cols = true;
         } else {
-            req.read_cols.insert(leaf.projection->begin(), leaf.projection->end());
+            req.read_cols.insert(leaf.scan->projection->begin(), leaf.scan->projection->end());
         }
     }
 
@@ -69,8 +80,10 @@ Result<CompiledComposition> CompileQuery(duckdb::Connection &con, SourceCatalog 
     }
     TRYV(resolver.Execute());
     
-    TRY(auto composition,
-        TryCatch([&] { return dandelion::BuildDandelionComposition(con, *out.plan, name, config); }));
+    TRY(auto composition, TryCatch([&] {
+        return remaining ? catalog::BuildFirstRoundComposition(con, *out.plan, *remaining, config)
+                         : catalog::BuildDandelionComposition(con, *out.plan, name, config);
+    }));
     TRY(out.composition, std::move(composition));
     return out;
 }

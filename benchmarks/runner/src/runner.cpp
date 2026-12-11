@@ -148,7 +148,7 @@ Result<size_t> Runner::BuildInvocation(const std::string &key, const std::string
 
     auto start = std::chrono::steady_clock::now();
     TRY(auto compiled,
-        parser::CompileQuery(con_, *catalog_, sql, key, config_.converter_config, config_.fetcher_threads));
+        parser::CompileQuery(con_, *catalog_, sql, key, config_.planner_config, config_.fetcher_threads));
     TRY(auto body, dandelion::InvocationBody(compiled.composition, /*is_registered=*/false));
 
     auto now = std::chrono::steady_clock::now();

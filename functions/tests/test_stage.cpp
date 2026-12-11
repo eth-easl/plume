@@ -99,6 +99,11 @@ TEST_CASE("plume_stage: filter + hash-partitioned output") {
     for (auto *out : mock::OutputsForSet(0)) {
         Schema schema;
         auto chunks = ImportBlockChunks(const_cast<uint8_t *>(out->buffer.data()), out->buffer.size(), schema).unwrap();
+        uint64_t rows = 0;
+        for (auto &c : chunks) {
+            rows += c->size();
+        }
+        CHECK(out->rows == rows); // every data chunk carries its row count
         for (auto &c : chunks) {
             for (idx_t r = 0; r < c->size(); r++) {
                 int32_t region = c->GetValue(0, r).GetValue<int32_t>();

@@ -271,7 +271,10 @@ TEST_CASE("split output: flat/dictionary/constant inputs, NULLs and long strings
     for (uint32_t partitions : {1u, 7u, 64u}) {
         std::vector<std::pair<size_t, DataBuffer>> out;
         auto sink = std::make_unique<exec::BlockSink>(
-            [&](const std::string &, size_t, DataBuffer buf, size_t key) { out.emplace_back(key, std::move(buf)); },
+            [&](const std::string &, size_t, DataBuffer buf, size_t key, uint64_t rows) {
+                CHECK(rows == reinterpret_cast<const memory::BlockHeader *>(buf.data())->row_count);
+                out.emplace_back(key, std::move(buf));
+            },
             16u << 10); // small blocks: several flushes per partition
         auto op = exec::MakeOutputOperator(schema, {0}, partitions, std::move(sink));
         for (auto &make : inputs) {

@@ -46,7 +46,7 @@ Status Runner::Run(const uint8_t *pipeline_data, size_t pipeline_size,
         PipelineTemplate desc = plume::DeserializePipeline(pipeline_data, pipeline_size).unwrap();
         Executor executor(alloc_);
         // Terminate with a streaming block sink that collects the emitted blocks.
-        OutputEmit emit = [this](const std::string &, size_t, DataBuffer buffer, size_t) {
+        OutputEmit emit = [this](const std::string &, size_t, DataBuffer buffer, size_t, uint64_t) {
             outputs_.push_back(std::move(buffer));
         };
         executor.Build(desc, emit).unwrap();

@@ -84,7 +84,7 @@ public:
         }
         for (uint32_t p = 0; p < pending_.size(); p++) {
             if (pending_[p].seq == 0) {
-                TRYV(Encode(p, 0, {}));
+                TRYV(Encode(p, 0, {}, 0));
             }
         }
         return Ok();
@@ -140,7 +140,7 @@ private:
         for (auto &chunk : part.chunks) {
             chunks.push_back(chunk.get());
         }
-        TRYV(Encode(partition, part.seq++, chunks));
+        TRYV(Encode(partition, part.seq++, chunks, part.rows));
         part.chunks.clear();
         part.fill = 0;
         part.rows = 0;
@@ -148,7 +148,7 @@ private:
         return Ok();
     }
 
-    Result<void> Encode(uint32_t partition, uint64_t seq, const std::vector<DataChunk *> &chunks) {
+    Result<void> Encode(uint32_t partition, uint64_t seq, const std::vector<DataChunk *> &chunks, uint64_t rows) {
         const bool csv = config_.format == exec::OutputFormat::CSV;
         DataBuffer buf;
         if (csv) {
@@ -157,7 +157,8 @@ private:
             TRY(buf, parquet::WriteParquet(schema_, chunks, config_.parquet_codec));
         }
         const char *ext = csv ? ".csv" : ".parquet";
-        emit_("part-" + std::to_string(partition) + "-" + std::to_string(seq) + ext, 0, std::move(buf), partition);
+        emit_("part-" + std::to_string(partition) + "-" + std::to_string(seq) + ext, 
+              0, std::move(buf), partition, rows);
         return Ok();
     }
 

@@ -16,6 +16,7 @@ struct Output {
     size_t set_idx = 0;
     size_t key = 0;
     DataBuffer buffer;
+    uint64_t rows = kUndefinedRows;
 };
 
 // Clear all input/output state (call at the start of each test case).
@@ -26,6 +27,11 @@ void Reset();
 void SetInput(size_t set_idx, std::vector<DataBuffer> buffers);
 void SetInput(size_t set_idx, std::vector<abi::InputItem> items);
 void AddInput(size_t set_idx, DataBuffer buffer, std::string ident = std::string(), size_t key = 0);
+
+// The metadata a metafunction reads via abi::GetSetMetadataInputs.
+void SetMetadataInputs(std::vector<abi::SetMetadata> sets);
+// What a metafunction wrote via abi::AddMetaOutput.
+const std::string &MetaOutput();
 
 // Inspect what the function wrote via abi::AddOutput.
 const std::vector<Output> &Outputs();

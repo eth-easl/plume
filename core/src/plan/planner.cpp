@@ -1,0 +1,105 @@
+#include "plume/plan/planner.hpp"
+
+#include "plume/plan/adaptive/adaptive_policy.hpp"
+#include "plume/plan/dynamic_filter_candidates.hpp"
+#include "plume/plan/planner_passes.hpp"
+
+#include <algorithm>
+
+namespace plume::plan {
+
+namespace {
+
+// Determines for each node in the plan whether it is in `nodes` or an unmaterialized input of one.
+std::vector<bool> CloseUnderInputs(const LogicalPlan &plan, const std::vector<NodeId> &nodes) {
+    std::vector<bool> frontier(plan.size(), false);
+    std::vector<NodeId> stack(nodes.begin(), nodes.end());
+    while (!stack.empty()) {
+        const NodeId n = stack.back();
+        stack.pop_back();
+        if (frontier[n] || plan[n].kind == NodeKind::MATERIALIZED) {
+            continue;
+        }
+        frontier[n] = true;
+        stack.insert(stack.end(), plan[n].inputs.begin(), plan[n].inputs.end());
+    }
+    return frontier;
+}
+
+// Determines the frontier nodes that have outputs consumed by nodes that are not yet lowered.
+std::vector<NodeId> FrontierOutputs(const LogicalPlan &plan, const std::vector<bool> &frontier) {
+    std::vector<NodeId> outputs;
+    for (NodeId n : plan.TopologicalOrder()) {
+        if (!frontier[n]) {
+            continue;
+        }
+        const auto &consumers = plan.Consumers()[n];
+        const bool read_later =
+            std::any_of(consumers.begin(), consumers.end(), [&](NodeId c) { return !frontier[c]; });
+        if (n == plan.root || read_later) {
+            outputs.push_back(n);
+        }
+    }
+    return outputs;
+}
+
+// The set a round output is stored in, split as its stage writes it.
+MaterializedInput StoredOutput(const LogicalPlan &plan, NodeId node, const PhysicalPlan &physical, size_t stage) {
+    const exec::OutputSplit &split = physical.stages[stage]->pipeline.output_split;
+    MaterializedInput input;
+    input.set_ident = physical.OutputName(stage);
+    input.partitions = std::max<uint32_t>(split.partitions, 1);
+    if (input.partitions > 1) {
+        for (uint32_t k : split.key_columns) {
+            input.keys.push_back(plan[node].columns[k].id);
+        }
+    }
+    return input;
+}
+
+} // namespace
+
+Result<std::unique_ptr<PhysicalPlan>> PlanNext(LogicalPlan &plan, const PlannerConfig &cfg) {
+    if (plan.Done()) {
+        return Error("PlanNext: nothing is left to plan.", ErrorKind::InvalidInput);
+    }
+    if (plan.aqe_round == 0) {
+        TRYV(ShareSubplans(plan, cfg));
+    }
+
+    std::vector<NodeId> proposal;
+    if (cfg.adaptive && plan.aqe_round + 1 < cfg.max_planning_rounds) {
+        TRY(auto policy, MakeAdaptivePolicy(cfg.adaptive_policy));
+        proposal = policy->SelectFrontier(plan, cfg);
+    }
+    if (proposal.empty()) {
+        proposal = EmitAllPolicy().SelectFrontier(plan, cfg);
+    }
+    const std::vector<bool> frontier = CloseUnderInputs(plan, proposal);
+
+    plan.dynamic_filters.clear();
+    if (cfg.dynamic_filter) {
+        const DynamicFilterCandidates candidates = FindDynamicFilterCandidates(plan);
+        plan.dynamic_filters = DecideDynamicFilters(plan, candidates, frontier, cfg);
+    }
+
+    const std::vector<NodeId> outputs = FrontierOutputs(plan, frontier);
+    TRY(auto exchanged, PlanExchanges(plan, outputs, cfg));
+    TRY(auto physical, ToPhysicalPlan(exchanged, outputs, plan.aqe_round, cfg));
+
+    // Filters are decided per round: the nodes they refer to are gone from now on.
+    plan.dynamic_filters.clear();
+    for (size_t i = 0; i < outputs.size(); i++) {
+        plan.Materialize(outputs[i], StoredOutput(plan, outputs[i], *physical, physical->output_stages[i]));
+    }
+    plan.aqe_round++;
+    return physical;
+}
+
+Result<std::unique_ptr<PhysicalPlan>> PlanStatically(LogicalPlan plan, const PlannerConfig &cfg) {
+    PlannerConfig static_cfg = cfg;
+    static_cfg.adaptive = false;
+    return PlanNext(plan, static_cfg);
+}
+
+} // namespace plume::plan

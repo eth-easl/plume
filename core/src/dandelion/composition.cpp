@@ -1,58 +1,74 @@
 #include "plume/dandelion/composition.hpp"
 
-#include "plume/catalog/catalog.hpp"
-#include "plume/catalog/csv.hpp"
-#include "plume/catalog/local.hpp"
-#include "plume/catalog/parquet.hpp"
-#include "plume/common/result.hpp"
-#include "plume/dandelion/api.hpp"
+#include "plume/common/serial.hpp"
+#include "plume/dandelion/dsl.hpp"
 #include "plume/execution/operators/join.hpp"
-#include "plume/parser/converter.hpp"
-#include "plume/parser/physical_plan.hpp"
+#include "plume/parquet/parquet.hpp"
 
-#include <memory>
-#include <sstream>
-
-#ifdef PLUME_DSL_STDIO
-# define EXTRA_OUT_SET ", stdio"
-#else
-# define EXTRA_OUT_SET
-#endif
+#include <optional>
 
 namespace plume::dandelion {
 
-using catalog::BuildCSVStageInputs;
-using catalog::BuildParquetStageInputs;
-using catalog::BuildParquetPrepareInputs;
-using catalog::DataSourceType;
-using catalog::LocalTableDataSource;
-using catalog::MaterializeTable;
-using catalog::RemoteCSVDataSource;
-using catalog::RemoteParquetDataSource;
-using parser::ConverterConfig;
-using parser::LeafStage;
-using parser::PhysicalPlan;
+using plan::LeafStage;
+using plan::PhysicalPlan;
+using plan::PlannerConfig;
+using plan::SourceType;
+using plan::Stage;
 
 namespace {
 
-std::string StageTemplVar(int stage) { return "st_" + std::to_string(stage); }
-std::string TableInVar(int stage) { return "tin_" + std::to_string(stage); }
-std::string RemoteInfoVar(int stage) { return "info_" + std::to_string(stage); }
-std::string RemoteReqVar(int stage) { return "req_" + std::to_string(stage); }
-std::string OutVar(int stage) { return "out_" + std::to_string(stage); }
-std::string DynFilterVar(int stage) { return "dfltr_" + std::to_string(stage); }
-std::string CombinedDynFilterVar(int stage) { return "dfltrc_" + std::to_string(stage); }
+constexpr const char *kSettingsVar = "plcfg";
+constexpr const char *kPlanVar = "plan";
 
-bool MayRunParallel(const PhysicalPlan &plan, const parser::Stage &stage, const ConverterConfig &config) {
+std::string StageTemplVar(size_t stage) { return "st_" + std::to_string(stage); }
+std::string RemoteInfoVar(size_t stage) { return "info_" + std::to_string(stage); }
+std::string RemoteReqVar(size_t stage) { return "req_" + std::to_string(stage); }
+std::string RemoteDataVar(size_t stage) { return "data_" + std::to_string(stage); }
+std::string DynFilterVar(size_t stage) { return "dfltr_" + std::to_string(stage); }
+std::string CombinedDynFilterVar(size_t stage) { return "dfltrc_" + std::to_string(stage); }
+std::string TableVar(uint32_t scan_id) { return "tin_" + std::to_string(scan_id); }
+std::string FooterVar(uint32_t scan_id) { return "ftr_" + std::to_string(scan_id); }
+std::string UrlVar(uint32_t scan_id) { return "url_" + std::to_string(scan_id); }
+
+// The sets the client prepares for a scan that runs in a later planning round.
+std::vector<std::string> PreparedSetNames(const plan::ScanSource &scan) {
+    switch (scan.source->type) {
+    case plan::SourceType::LOCAL_TABLE:
+        return {TableVar(scan.id)};
+    case plan::SourceType::REMOTE_PARQUET:
+        return {FooterVar(scan.id), UrlVar(scan.id)};
+    case plan::SourceType::REMOTE_CSV:
+        return {};
+    }
+    return {};
+}
+
+// The sets the rest of `plan` reads: materialized outputs and the prepared sets of its scans.
+std::vector<std::string> HeldSets(const plan::LogicalPlan &plan) {
+    std::vector<std::string> sets;
+    for (plan::NodeId n : plan.TopologicalOrder()) {
+        const plan::Node &node = plan[n];
+        if (node.kind == plan::NodeKind::MATERIALIZED) {
+            sets.push_back(node.AsMaterialized().set_ident);
+        } else if (node.kind == plan::NodeKind::SCAN) {
+            for (auto &name : PreparedSetNames(node.AsScan())) {
+                sets.push_back(std::move(name));
+            }
+        }
+    }
+    return sets;
+}
+
+bool MayRunParallel(const PhysicalPlan &plan, const Stage &stage, const PlannerConfig &config) {
     if (stage.IsLeaf()) {
         const auto &leaf = static_cast<const LeafStage &>(stage);
-        switch (leaf.data_source->type) {
-        case DataSourceType::LOCAL_TABLE:
+        switch (leaf.scan->source->type) {
+        case SourceType::LOCAL_TABLE:
             return false; // every materialized block has key 0 -> a single keyed instance
-        case DataSourceType::REMOTE_PARQUET:
-        case DataSourceType::REMOTE_CSV:
-            // One instance per region: at least one per file, max_region_bytes can add more.
-            return leaf.source_splits > 1 || leaf.data_source->paths.size() > 1 || config.max_region_bytes > 0;
+        case SourceType::REMOTE_PARQUET:
+        case SourceType::REMOTE_CSV:
+            // one instance per region (at least one per file, max_region_bytes can add more).
+            return leaf.source_splits > 1 || leaf.scan->source->paths.size() > 1 || config.max_region_bytes > 0;
         }
         return true;
     }
@@ -64,249 +80,271 @@ bool MayRunParallel(const PhysicalPlan &plan, const parser::Stage &stage, const 
     return false;
 }
 
-// Dandelion only invokes a function when every non-optional input holds an item. If a stage must
-// run even if an input is empty then than input must be set as `optional`.
-const char *OptionalIf(const parser::Stage &stage, size_t input) {
-    return stage.RunsOnEmptyInput(input) ? "optional " : "";
+const char *JoinStrategy(exec::JoinKind kind) {
+    switch (kind) {
+    case exec::JoinKind::INNER:
+        return "inner";
+    case exec::JoinKind::LEFT:
+    case exec::JoinKind::SEMI:
+    case exec::JoinKind::ANTI:
+    case exec::JoinKind::SINGLE:
+    case exec::JoinKind::MARK:
+        return "left";
+    case exec::JoinKind::RIGHT:
+    case exec::JoinKind::RIGHT_SEMI:
+    case exec::JoinKind::RIGHT_ANTI:
+        return "right";
+    case exec::JoinKind::OUTER:
+        return "full";
+    }
+    return "inner";
 }
 
-std::string DynFilterBinding(const std::vector<uint32_t> &stages, const std::vector<bool> &combined) {
-    auto var = [&combined](uint32_t stage) {
-        return combined[stage] ? CombinedDynFilterVar(static_cast<int>(stage)) : DynFilterVar(static_cast<int>(stage));
-    };
-    if (stages.size() == 1) {
-        return "all " + var(stages[0]);
-    }
-    std::string out = "all {";
-    for (size_t i = 0; i < stages.size(); i++) {
-        out += (i ? ", " : "") + var(stages[i]);
-    }
-    return out + "}";
+DataItemVec Singleton(const std::string &ident, const DataBuffer &buf) {
+    return {DataItem{0, ident, BinaryData(buf.data(), buf.data() + buf.size())}};
 }
 
-struct DeclarationTracker {
-    bool using_http = false;       // -> the runtime-provided HTTP function (file fetches)
-    bool using_stage = false;      // -> plume_stage (BLOCKS / join / compute stages)
-    bool using_csv = false;        // -> plume_csv_stage
-    bool using_pq_prep = false;    // -> plume_pq_prepare
-    bool using_pq = false;         // -> plume_pq_stage
-    bool using_df_combine = false; // -> plume_df_combine
-
-    void AppendDeclarations(std::ostringstream &out) const {
-        if (using_http) {
-            out << "function HTTP (requests) => (headers, bodies);\n";
-        }
-        if (using_stage) {
-            out << "function plume_stage (template, inData, inData2) => (outData, dynFilter" EXTRA_OUT_SET ");\n";
-        }
-        if (using_csv) {
-            out << "function plume_csv_stage (template, chunkInfo, inBuffers) => (outData, dynFilter" EXTRA_OUT_SET ");\n";
-        }
-        if (using_pq_prep) {
-            out << "function plume_pq_prepare (config, footer, url, dynFilter) => (region, chunkReq" EXTRA_OUT_SET ");\n";
-        }
-        if (using_pq) {
-            out << "function plume_pq_stage (template, regionInfo, inBuffers, dynFilter) => (outData, dynFilter" EXTRA_OUT_SET ");\n";
-        }
-        if (using_df_combine) {
-            out << "function plume_df_combine (dynFilter) => (combDynFilter" EXTRA_OUT_SET ");\n";
-        }
+class CompositionWriter {
+public:
+    // `remaining`: ends with a planner call planning it (nullptr: none).
+    CompositionWriter(std::string name, const PhysicalPlan &plan, const PlannerConfig &config, ClientInputs *client,
+                      std::vector<std::string> held_sets, const plan::LogicalPlan *remaining)
+        : plan_(plan), config_(config), client_(client), held_sets_(std::move(held_sets)), remaining_(remaining),
+          combined_(plan.stages.size(), false) {
+        dsl_.name = std::move(name);
     }
+
+    Result<DandelionComposition> Write() {
+        if (remaining_) {
+            AddInputSet(kSettingsVar, Singleton("cfg", SerializeToBuffer(config_)));
+            AddInputSet(kPlanVar, Singleton("plan", SerializeToBuffer(*remaining_)));
+        }
+
+        for (const auto &stage : plan_.stages) {
+            if (stage->ProducesDynFilter() && MayRunParallel(plan_, *stage, config_)) {
+                combined_[stage->idx] = true;
+                dsl_.calls.push_back(PlumeDfCombine(All(DynFilterVar(stage->idx)), CombinedDynFilterVar(stage->idx)));
+            }
+        }
+        for (const auto &stage : plan_.stages) {
+            if (stage->IsMaterialized()) {
+                continue; // read by its consumers under its set name
+            }
+            AddInputSet(StageTemplVar(stage->idx), {DataItem{0, "", SerializePipeline(stage->pipeline)}});
+            if (stage->IsLeaf()) {
+                const auto &leaf = static_cast<const LeafStage &>(*stage);
+                switch (leaf.scan->source->type) {
+                case SourceType::LOCAL_TABLE:
+                    TRYV(WriteTableLeaf(leaf));
+                    break;
+                case SourceType::REMOTE_PARQUET:
+                    TRYV(WriteParquetLeaf(leaf));
+                    break;
+                case SourceType::REMOTE_CSV:
+                    TRYV(WriteCsvLeaf(leaf));
+                    break;
+                }
+            } else if (stage->input_stages.empty()) {
+                return Error("Non leaf stage has no input stages.", ErrorKind::RuntimeError);
+            } else {
+                dsl_.calls.push_back(StageCall(*stage));
+            }
+        }
+        if (remaining_ && client_) {
+            TRYV(AddPreparedSets(*remaining_));
+        }
+        if (remaining_) {
+            dsl_.calls.push_back(PlumePlanner(kSettingsVar, kPlanVar, HeldSets(*remaining_), kResultSet));
+        }
+        dsl_.outputs = {kResultSet};
+        dsl_.inputs.insert(dsl_.inputs.end(), held_sets_.begin(), held_sets_.end());
+        comp_.name = dsl_.name;
+        comp_.dsl = dsl_.ToDSL();
+        return std::move(comp_);
+    }
+
+private:
+    // The set a stage writes: without a planner call, the root writes the composition's output.
+    std::string OutVar(size_t stage) const {
+        return stage == plan_.root_idx && !remaining_ ? kResultSet : plan_.OutputName(stage);
+    }
+
+    void AddInputSet(const std::string &name, DataItemVec set) {
+        dsl_.inputs.push_back(name);
+        comp_.in_sets.push_back(std::move(set));
+    }
+
+    std::string DynFilterOut(const Stage &s) const { return s.ProducesDynFilter() ? DynFilterVar(s.idx) : ""; }
+
+    // The filters `stages` produce, combined where they were.
+    Input DynFilters(const std::vector<uint32_t> &stages) const {
+        Input in{"all", {}};
+        for (uint32_t s : stages) {
+            in.sets.push_back(combined_[s] ? CombinedDynFilterVar(s) : DynFilterVar(s));
+        }
+        return in;
+    }
+
+    // How a stage reads the output of `input` as its input `in_idx`.
+    Input StageInput(const Stage &stage, size_t in_idx, size_t input) const {
+        const bool keyed = plan_.stages[input]->pipeline.output_split.partitions > 1;
+        // Dandelion only runs a function once every non-optional input holds an item.
+        const bool optional = stage.RunsOnEmptyInput(in_idx);
+        return {keyed ? "keyed" : "all", {plan_.OutputName(input)}, optional};
+    }
+
+    // The sets the scans of later rounds read.
+    Result<void> AddPreparedSets(const plan::LogicalPlan &remaining) {
+        for (plan::NodeId n : remaining.TopologicalOrder()) {
+            if (remaining[n].kind != plan::NodeKind::SCAN) {
+                continue;
+            }
+            const plan::ScanSource &scan = remaining[n].AsScan();
+            switch (scan.source->type) {
+            case SourceType::LOCAL_TABLE: {
+                TRY(auto blocks, client_->TableBlocks(scan));
+                AddInputSet(TableVar(scan.id), std::move(blocks));
+                break;
+            }
+            case SourceType::REMOTE_PARQUET: {
+                TRY(auto footers, client_->Footers(scan, /*page_index=*/false));
+                AddInputSet(FooterVar(scan.id), std::move(footers.footers));
+                AddInputSet(UrlVar(scan.id), std::move(footers.urls));
+                break;
+            }
+            case SourceType::REMOTE_CSV:
+                break;
+            }
+        }
+        return Ok();
+    }
+
+    Result<void> WriteTableLeaf(const LeafStage &leaf) {
+        const std::string data_var = TableVar(leaf.scan->id);
+        if (client_) {
+            TRY(auto blocks, client_->TableBlocks(*leaf.scan));
+            AddInputSet(data_var, std::move(blocks));
+        }
+        dsl_.calls.push_back(PlumeStage(StageTemplVar(leaf.idx), Keyed(data_var, leaf.RunsOnEmptyInput(0)),
+                                        std::nullopt, OutVar(leaf.idx), DynFilterOut(leaf)));
+        return Ok();
+    }
+
+    // Pruning dynamic filters go through pq_prepare before the fetch, pq_stage evaluates every
+    // filter on the rows. Later rounds always plan the regions in pq_prepare.
+    Result<void> WriteParquetLeaf(const LeafStage &leaf) {
+        const std::string info_var = RemoteInfoVar(leaf.idx);
+        const std::string req_var = RemoteReqVar(leaf.idx);
+        if (leaf.PrunesByDynFilter() || !client_) {
+            TRYV(WriteParquetPrepare(leaf, info_var, req_var));
+        } else {
+            TRY(auto regions, client_->Regions(leaf));
+            AddInputSet(info_var, std::move(regions.region_info));
+            AddInputSet(req_var, std::move(regions.chunk_reqs));
+        }
+        std::optional<Input> dyn_filters;
+        if (leaf.ConsumesDynFilter()) {
+            dyn_filters = DynFilters(leaf.DynFilterSourceStages());
+        }
+        dsl_.calls.push_back(Http(Each(req_var), RemoteDataVar(leaf.idx)));
+        dsl_.calls.push_back(PlumePqStage(StageTemplVar(leaf.idx), Keyed(info_var), Keyed(RemoteDataVar(leaf.idx)),
+                                          std::move(dyn_filters), OutVar(leaf.idx), DynFilterOut(leaf)));
+        return Ok();
+    }
+
+    Result<void> WriteParquetPrepare(const LeafStage &leaf, const std::string &info_var, const std::string &req_var) {
+        std::vector<exec::DynamicFilterProbeSpec> prune_filters;
+        for (const auto &in : leaf.dynamic_filter_inputs) {
+            if (in.prune) {
+                prune_filters.push_back({in.filter_id, in.file_column});
+            }
+        }
+        std::optional<Input> dyn_filters;
+        if (!prune_filters.empty()) {
+            dyn_filters = DynFilters(leaf.DynFilterSourceStages(/*prune_only=*/true));
+        }
+        const auto projection = leaf.scan->projection ? *leaf.scan->projection : std::vector<uint32_t>{};
+        auto cfg = ParquetConfigFor(leaf.scan->source->file_row_groups, projection, leaf.scan->pushed_filter.get(),
+                                    std::move(prune_filters), leaf.source_splits, config_.coalesce_distance,
+                                    config_.max_region_bytes);
+        const std::string cfg_var = "cfg_" + std::to_string(leaf.idx);
+        const std::string footer_var = FooterVar(leaf.scan->id);
+        const std::string url_var = UrlVar(leaf.scan->id);
+        ParquetFooters footers;
+        if (client_) {
+            TRY(footers, client_->Footers(*leaf.scan, /*page_index=*/true));
+            cfg.page_index_offsets = std::move(footers.page_index_offsets);
+            cfg.page_index_sizes = std::move(footers.page_index_sizes);
+        }
+        AddInputSet(cfg_var, Singleton("config", SerializeToBuffer(cfg)));
+        if (client_) {
+            AddInputSet(footer_var, std::move(footers.footers));
+            AddInputSet(url_var, std::move(footers.urls));
+        }
+        dsl_.calls.push_back(PlumePqPrepare(All(cfg_var), AnyKeyed(footer_var), AnyKeyed(url_var),
+                                            std::move(dyn_filters), info_var, req_var));
+        return Ok();
+    }
+
+    Result<void> WriteCsvLeaf(const LeafStage &leaf) {
+        const std::string info_var = RemoteInfoVar(leaf.idx);
+        const std::string req_var = RemoteReqVar(leaf.idx);
+        const auto projection = leaf.scan->projection ? *leaf.scan->projection : std::vector<uint32_t>{};
+        TRY(auto inputs, BuildCSVStageInputs(*leaf.scan->source, projection, leaf.source_splits, config_.max_region_bytes));
+        AddInputSet(info_var, std::move(inputs.chunk_info));
+        AddInputSet(req_var, std::move(inputs.chunk_reqs));
+        dsl_.calls.push_back(Http(Each(req_var), RemoteDataVar(leaf.idx)));
+        dsl_.calls.push_back(PlumeCsvStage(StageTemplVar(leaf.idx), Keyed(info_var), Keyed(RemoteDataVar(leaf.idx)),
+                                           OutVar(leaf.idx), DynFilterOut(leaf)));
+        return Ok();
+    }
+
+    FunctionCall StageCall(const Stage &stage) const {
+        const std::string templ = StageTemplVar(stage.idx);
+        if (stage.IsUnion()) {
+            // Every input is split the same way, so the union runs once per partition key.
+            Input in = StageInput(stage, 0, stage.input_stages[0]);
+            in.sets.clear();
+            in.grouped = true;
+            for (size_t s : stage.input_stages) {
+                in.sets.push_back(plan_.OutputName(s));
+            }
+            return PlumeStage(templ, std::move(in), std::nullopt, OutVar(stage.idx), DynFilterOut(stage));
+        }
+        Input in = StageInput(stage, 0, stage.input_stages[0]);
+        if (!stage.LeadsWithJoin()) {
+            return PlumeStage(templ, std::move(in), std::nullopt, OutVar(stage.idx), DynFilterOut(stage));
+        }
+        Input in2 = StageInput(stage, 1, stage.input_stages[1]);
+        std::string join;
+        if (in.mode == "keyed" && in2.mode == "keyed") {
+            join = JoinStrategy(static_cast<const exec::JoinTemplate &>(*stage.pipeline.operators[0]).kind);
+        }
+        return PlumeStage(templ, std::move(in), std::move(in2), OutVar(stage.idx), DynFilterOut(stage), join);
+    }
+
+    const PhysicalPlan &plan_;
+    const PlannerConfig &config_;
+    ClientInputs *client_;
+    std::vector<std::string> held_sets_;
+    const plan::LogicalPlan *remaining_;
+    std::vector<bool> combined_;
+    Composition dsl_;
+    DandelionComposition comp_;
 };
 
 } // namespace
 
-Result<DandelionComposition> BuildDandelionComposition(duckdb::Connection &con, 
-        const PhysicalPlan &plan, const std::string &name, const ConverterConfig &config) {
-    DandelionComposition comp;
-    comp.name = name;
+Result<DandelionComposition> WriteComposition(const std::string &name, const PhysicalPlan &plan,
+        const PlannerConfig &config, ClientInputs *client, std::vector<std::string> held_sets) {
+    return CompositionWriter(name, plan, config, client, std::move(held_sets), nullptr).Write();
+}
 
-    DeclarationTracker dt;
-    std::ostringstream fappls;
-    std::ostringstream comp_input;
-    auto add_input = [&comp, &comp_input](DataItemVec &&set, const std::string &in_name) {
-        comp.in_sets.push_back(set);
-        comp_input << in_name << ", ";
-    };
-    auto dyn_filter_output = [](const parser::Stage &s) -> std::string {
-        return s.ProducesDynFilter() ? ", " + DynFilterVar(static_cast<int>(s.idx)) + " = dynFilter" : "";
-    };
-    std::vector<bool> combined(plan.stages.size(), false);
-    for (const auto &stage : plan.stages) {
-        if (stage->ProducesDynFilter() && MayRunParallel(plan, *stage, config)) {
-            combined[stage->idx] = true;
-            dt.using_df_combine = true;
-            fappls << "  plume_df_combine (dynFilter = all " << DynFilterVar(static_cast<int>(stage->idx))
-                   << ") => (" << CombinedDynFilterVar(static_cast<int>(stage->idx)) << " = combDynFilter);\n";
-        }
-    }
-    for (const auto &stage : plan.stages) {
-        std::string st_var = StageTemplVar(stage->idx);
-        comp_input << st_var << ", ";
-        comp.in_sets.push_back({DataItem{0, "", plume::SerializePipeline(stage->pipeline)}});
-
-        if (stage->IsLeaf()) {
-            LeafStage *leaf_stage = static_cast<LeafStage*>(stage.get());
-            const auto &data_source = leaf_stage->data_source;
-            const auto &projection = leaf_stage->projection ? *leaf_stage->projection : std::vector<uint32_t>{};
-            const expr::ExprNode *filter = leaf_stage->pushed_filter.get();
-
-            switch (data_source->type) {
-            case DataSourceType::LOCAL_TABLE: {
-                dt.using_stage = true;
-                std::string data_var = TableInVar(stage->idx);
-
-                auto table_source = std::static_pointer_cast<LocalTableDataSource>(data_source);
-                TRY(auto materialized, MaterializeTable(con, *table_source, projection, filter));
-                add_input(std::move(materialized), data_var);
-
-                fappls << "  plume_stage (template = all " << st_var << ", inData = "
-                       << OptionalIf(*stage, 0) << "keyed " << data_var << ") => (" << OutVar(stage->idx) << " = outData"
-                       << dyn_filter_output(*stage) << ");\n";
-                break;
-            }
-            case DataSourceType::REMOTE_PARQUET:
-            case DataSourceType::REMOTE_CSV:
-            {
-                dt.using_http = true;
-                std::string info_var = RemoteInfoVar(stage->idx);
-                std::string req_var = RemoteReqVar(stage->idx);
-                const std::string data = "data_" + std::to_string(stage->idx);
-
-                if (data_source->type == DataSourceType::REMOTE_PARQUET) {
-                    dt.using_pq = true;
-
-                    auto pq_src = std::static_pointer_cast<RemoteParquetDataSource>(leaf_stage->data_source);
-                    // Pruning dynamic filters go through pq_prepare before the fetch. pq_stage
-                    // evaluates every filter (pruning or probe-only) on the rows.
-                    std::string stage_dyn_filter;
-                    if (leaf_stage->ConsumesDynFilter()) {
-                        stage_dyn_filter = ", dynFilter = " + DynFilterBinding(leaf_stage->DynFilterSourceStages(), combined);
-                    }
-                    if (leaf_stage->PrunesByDynFilter()) {
-                        std::vector<exec::DynamicFilterProbeSpec> prune_filters;
-                        for (const auto &in : leaf_stage->dynamic_filter_inputs) {
-                            if (in.prune) {
-                                prune_filters.push_back({in.filter_id, in.file_column});
-                            }
-                        }
-                        dt.using_pq_prep = true;
-                        std::string cfg_var = "cfg_" + std::to_string(stage->idx);
-                        std::string footer_var = "ftr_" + std::to_string(stage->idx);
-                        std::string url_var = "url_" + std::to_string(stage->idx);
-                        auto pq_prepare_inputs = BuildParquetPrepareInputs(*pq_src, projection, filter,
-                            std::move(prune_filters), leaf_stage->source_splits,
-                            config.coalesce_distance, config.max_region_bytes);
-                        add_input(std::move(pq_prepare_inputs.cfg), cfg_var);
-                        add_input(std::move(pq_prepare_inputs.footers), footer_var);
-                        add_input(std::move(pq_prepare_inputs.urls), url_var);
-
-                        fappls << "  plume_pq_prepare (config = all " << cfg_var
-                              << ", footer = anyKeyed " << footer_var
-                              << ", url = anyKeyed " << url_var << ", dynFilter = "
-                              << DynFilterBinding(leaf_stage->DynFilterSourceStages(/*prune_only=*/true), combined)
-                              << ") => (" << info_var << " = region, " 
-                              << req_var << " = chunkReq) by footer inner url;\n";
-                    } else {
-                        TRY(auto pq_stage_inputs, BuildParquetStageInputs(*pq_src, projection, filter,
-                            leaf_stage->source_splits, config.coalesce_distance, config.max_region_bytes));
-                        add_input(std::move(pq_stage_inputs.region_info), info_var);
-                        add_input(std::move(pq_stage_inputs.chunk_reqs), req_var);
-                    }
-
-                    fappls << "  HTTP (requests = each " << req_var << ") => (" << data << " = bodies);\n";
-                    fappls << "  plume_pq_stage (template = all " << st_var << ", regionInfo = keyed " << info_var
-                           << ", inBuffers = keyed " << data << stage_dyn_filter << ") => (" << OutVar(stage->idx)
-                           << " = outData" << dyn_filter_output(*stage) << ") by regionInfo inner inBuffers;\n";
-                } else {
-                    dt.using_csv = true;
-
-                    auto csv_src = std::static_pointer_cast<RemoteCSVDataSource>(leaf_stage->data_source);
-                    TRY(auto csv_stage_inputs,
-                        BuildCSVStageInputs(*csv_src, projection, leaf_stage->source_splits, config.max_region_bytes));
-                    add_input(std::move(csv_stage_inputs.chunk_info), info_var);
-                    add_input(std::move(csv_stage_inputs.chunk_reqs), req_var);
-
-                    fappls << "  HTTP (requests = each " << req_var << ") => (" << data << " = bodies);\n";
-                    fappls << "  plume_csv_stage (template = all " << st_var << ", chunkInfo = keyed " << info_var
-                           << ", inBuffers = keyed " << data << ") => (" << OutVar(stage->idx)
-                           << " = outData" << dyn_filter_output(*stage) << ") by chunkInfo inner inBuffers;\n";
-                }
-                break;
-            }
-            }
-        } else {
-            dt.using_stage = true;
-            if (stage->input_stages.size() == 0) {
-                return Error("Non leaf stage has no input stages.", ErrorKind::RuntimeError);
-            }
-
-            if (stage->IsUnion()) {
-                // Every input is split the same way, so the union runs once per partition key.
-                bool parallel = plan.stages[stage->input_stages[0]]->pipeline.output_split.partitions > 1;
-                fappls << "  plume_stage (template = all " << st_var << ", inData = " << OptionalIf(*stage, 0)
-                       << (parallel ? "keyed" : "all") << " {";
-                for (size_t i = 0; i < stage->input_stages.size(); i++) {
-                    fappls << (i ? ", " : "") << OutVar(static_cast<int>(stage->input_stages[i]));
-                }
-                fappls << "}) => (" << OutVar(stage->idx) << " = outData" << dyn_filter_output(*stage) << ");\n";
-                continue;
-            }
-
-            bool in_parallel = plan.stages[stage->input_stages[0]]->pipeline.output_split.partitions > 1;
-            fappls << "  plume_stage (template = all " << st_var << ", inData = " << OptionalIf(*stage, 0)
-                   << (in_parallel ? "keyed" : "all") << " " << OutVar(stage->input_stages[0]);
-            
-            bool in2_parallel = false;
-            if (stage->LeadsWithJoin()) {
-                in2_parallel = plan.stages[stage->input_stages[1]]->pipeline.output_split.partitions > 1;
-                fappls << ", inData2 = " << OptionalIf(*stage, 1) << (in2_parallel ? "keyed" : "all") << " "
-                       << OutVar(stage->input_stages[1]);
-            }
-    
-            fappls << ") => (" << OutVar(stage->idx) << " = outData" << dyn_filter_output(*stage) << ")";
-            if (stage->LeadsWithJoin() && in_parallel && in2_parallel) {
-                auto join_template = std::static_pointer_cast<exec::JoinTemplate>(stage->pipeline.operators[0]);
-                const char *join_strategy;
-                switch (join_template->kind) {
-                case exec::JoinKind::INNER:
-                    join_strategy = "inner";
-                    break;
-                case exec::JoinKind::LEFT:
-                case exec::JoinKind::SEMI:
-                case exec::JoinKind::ANTI:
-                case exec::JoinKind::SINGLE:
-                case exec::JoinKind::MARK:
-                    join_strategy = "left";
-                    break;
-                case exec::JoinKind::RIGHT:
-                case exec::JoinKind::RIGHT_SEMI:
-                case exec::JoinKind::RIGHT_ANTI:
-                    join_strategy = "right";
-                    break;
-                case exec::JoinKind::OUTER:
-                    join_strategy = "full";
-                    break;
-                }
-                fappls << " by inData " << join_strategy << " inData2";
-            }
-            fappls << ";\n";
-        }
-    }
-    std::string comp_input_str = comp_input.str();
-    if (comp_input_str.size() >= 2) {
-        comp_input_str.resize(comp_input_str.size() - 2); // remove trailing ", "
-    }
-
-    // Write final composition dsl.
-    std::ostringstream out;
-    dt.AppendDeclarations(out);
-    out << "\ncomposition " << name << " (" << comp_input_str << ") => (" << OutVar(plan.root_idx) << ") {\n";
-    out << fappls.str();
-    out << "}\n";
-    
-    comp.dsl = out.str();
-    return comp;
+Result<DandelionComposition> WriteComposition(const PhysicalPlan &plan, const plan::LogicalPlan &remaining,
+        const PlannerConfig &config, std::vector<std::string> held_sets, ClientInputs *client) {
+    const std::string name =
+        plan.aqe_round == 0 ? remaining.name : remaining.name + "_r" + std::to_string(plan.aqe_round);
+    return CompositionWriter(name, plan, config, client, std::move(held_sets), &remaining).Write();
 }
 
 Result<std::vector<std::string>> ParseCompositionInputNames(const DandelionComposition &comp) {
@@ -339,5 +377,6 @@ Result<std::vector<std::string>> ParseCompositionInputNames(const DandelionCompo
     }
     return names;
 }
+
 
 } // namespace plume::dandelion

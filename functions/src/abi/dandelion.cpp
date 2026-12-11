@@ -159,11 +159,22 @@ Result<std::optional<InputItem>> GetOptionalInputSingleton(size_t set_idx) {
     return std::make_optional(InputItem{std::move(buffer), std::move(ident), itm_buf->key});
 }
 
-void AddOutput(const std::string &ident, size_t set_idx, DataBuffer buffer, size_t key) {
+Result<std::vector<SetMetadata>> GetSetMetadataInputs() {
+    std::vector<SetMetadata> meta_sets;
+    // FIXME:
+    // - check if we have set metadata items, if not return meta_sets
+    // - for each set metadata add a `SetMetadata` instance. check if the byte cound and row count 
+    //   are valid and if so set it
+    return meta_sets;
+}
+
+void AddOutput(const std::string &ident, size_t set_idx, DataBuffer buffer, size_t key, uint64_t rows) {
     IoBuffer out_buf;
     out_buf.data = (void*)buffer.data();
     out_buf.data_len = buffer.size();
     out_buf.key = key;
+    // FIXME: pass `rows` as the item's metadata once the SDK's IoBuffer has the field.
+    (void)rows;
 
     char *ident_buf = (char*)malloc(ident.size());
     memcpy((void*)ident_buf, ident.data(), ident.size());
@@ -175,6 +186,11 @@ void AddOutput(const std::string &ident, size_t set_idx, DataBuffer buffer, size
     }
 
     dandelion_add_output(set_idx, out_buf);
+}
+
+void AddMetaOutput(DataBuffer buffer) {
+    // FIXME: set the buffer as the metafunction output
+    (void) buffer;
 }
 
 } // namespace plume::abi

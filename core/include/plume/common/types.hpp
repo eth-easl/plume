@@ -13,6 +13,11 @@ class Deserializer;
 
 namespace plume {
 
+// A row count that is not known.
+constexpr uint64_t kUndefinedRows = UINT64_MAX;
+// A bytes count that is not known.
+constexpr uint64_t kUndefinedBytes = UINT64_MAX;
+
 enum class TypeId : uint8_t {
     BOOLEAN = 0,
     INT32 = 1,

@@ -17,7 +17,8 @@
 
 namespace plume::exec {
 
-using OutputEmit = std::function<void(const std::string &ident, size_t set_idx, DataBuffer buffer, size_t key)>;
+using OutputEmit =
+    std::function<void(const std::string &ident, size_t set_idx, DataBuffer buffer, size_t key, uint64_t rows)>;
 
 // Default byte cap for an output block (1 MiB).
 static constexpr size_t kOutputMaxBytes = 1u << 20;
