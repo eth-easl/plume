@@ -78,6 +78,8 @@ int main(int argc, char **argv) {
             config.filter_pushdown = false;
         } else if (a == "--no-optimize-remote-fetching") {
             config.optimize_remote_fetching = false;
+        } else if (a == "--dictionary-blocks") {
+            config.dictionary_blocks = true;
         } else if (a == "--max-splits") {
             if (++i >= argc) {
                 std::cerr << "ubench_export: --max-splits needs an argument\n";

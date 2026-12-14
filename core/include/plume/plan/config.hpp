@@ -21,6 +21,8 @@ struct PlannerConfig {
     bool optimize_remote_fetching = true;
     // Enables runtime dynamic filters.
     bool dynamic_filter = true;
+    // Enables dictionary-encoded serialization of columns between stage boundaries.
+    bool dictionary_blocks = false;
 
     // Upper limit on the number of output splits produced.
     uint32_t max_splits = 1;

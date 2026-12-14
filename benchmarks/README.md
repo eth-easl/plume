@@ -37,6 +37,7 @@ Plain `.sql` files under `<suite>/queries/`, referencing tables as `[table]` pla
 | `maxSplits`, `targetRowsPerSplit`, `maxRegionSize` | `CompileQuery` converter split tuning. |
 | `coalesceDistance` | Maximum byte gap between parquet range requests that are merged into one. |
 | `dynamicFilter` | Enables dynamic filters (default on). |
+| `dictionaryBlocks` | Stores columns that arrive with small dictionaries dictionary-encoded in the stages' output blocks (default off). |
 | `dynamicFilterMaxMatchFraction`, `dynamicFilterSelectivityThreshold` | Estimated selectivity a transfer must reach (share of the key's distinct values / of the target's rows). |
 | `dynamicFilterMaxRowgroupCoverage` | Mean row-group key-range coverage up to which a filter prunes in `pq_prepare` (prune mode). |
 | `dynamicFilterMaxValues`, `dynamicFilterBloomBitsPerKey`, `dynamicFilterMaxBloomBytes` | Filter sizing: exact key set limit, Bloom bits per key, Bloom size cap. |

@@ -63,6 +63,12 @@ Result<RunConfig> RunConfig::FromJsonFile(const std::string &path) {
         if (data.contains("track_memory")) {
             cfg.track_memory = data.at("track_memory").get<bool>();
         }
+        if (data.contains("result")) {
+            cfg.result_path = ExpandHome(data.at("result").get<std::string>());
+        }
+        if (data.contains("block_stats")) {
+            cfg.block_stats_prefix = ExpandHome(data.at("block_stats").get<std::string>());
+        }
         if (data.contains("quiet")) {
             cfg.quiet = data.at("quiet").get<bool>();
         }

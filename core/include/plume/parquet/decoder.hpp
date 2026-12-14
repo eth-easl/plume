@@ -14,6 +14,8 @@
 
 namespace duckdb {
 class Vector;
+class DictionaryEntry;
+class SelectionVector;
 struct LogicalType;
 } // namespace duckdb
 
@@ -122,7 +124,7 @@ Result<DecodedColumn> DecodeColumnChunk(const uint8_t *data, size_t size, const 
 class ColumnChunkReader {
 public:
     ColumnChunkReader(const uint8_t *data, size_t size, const ColumnType &type, bool nullable, int codec = 0);
-    ~ColumnChunkReader(); // out-of-line: dict_vec_ holds an incomplete duckdb::Vector
+    ~ColumnChunkReader(); // out-of-line: dict_entry_ holds an incomplete duckdb::DictionaryEntry
     // Movable (held in a std::vector); the user-declared dtor otherwise suppresses
     // the implicit move. Non-copyable via the unique_ptr member.
     ColumnChunkReader(ColumnChunkReader &&) noexcept;
@@ -165,10 +167,12 @@ private:
     void SkipInPage(size_t m); // advance value cursors over m rows, no materialization
     // Dictionary-vector fast path: build the shared dictionary vector once (lazily),
     // then emit a whole window as a DICTIONARY_VECTOR referencing it — no per-row
-    // gather / string copy. Falls through to EmitFromPage when a window straddles
-    // pages. See the DuckDB DictionaryDecoder::Read model.
+    // gather / string copy, also across pages of the same dictionary. Falls back to
+    // EmitFromPage from a page that isn't dictionary encoded (or has a new dictionary).
     void EnsureDictVector(const duckdb::LogicalType &type);
-    void EmitDictVector(duckdb::Vector &vec, size_t m);
+    size_t EmitDictVector(duckdb::Vector &vec, size_t n, const uint8_t *keep);
+    void DictIndices(duckdb::SelectionVector &sel, size_t dst_off, size_t m);
+    bool OnDictPage() const;
     void SetupDictionaryPage(const uint8_t *page, size_t comp_size, size_t uncomp_size, size_t num_values);
     void SetupDataPage(const uint8_t *page, size_t comp_size, size_t uncomp_size, size_t num_values, bool is_v2,
                        size_t def_levels_len, size_t rep_levels_len, bool page_compressed, int encoding);
@@ -202,7 +206,9 @@ private:
     // index dict_size_, which null rows select. Referenced (zero-copy) by emitted
     // dictionary vectors, so it must outlive every chunk that references it — it
     // does, as the reader outlives pq_stage's per-window Executor::Push calls.
-    std::unique_ptr<duckdb::Vector> dict_vec_;
+    // The current dictionary page's values as a DuckDB dictionary (with an id, so consumers can
+    // tell it recurs: hash caching, carrying it over into dictionary-encoded blocks).
+    duckdb::buffer_ptr<duckdb::DictionaryEntry> dict_entry_;
     bool dict_vec_built_ = false;
 
     // Current data page state.

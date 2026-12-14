@@ -1,18 +1,23 @@
 #include "plume/execution/operators/join.hpp"
 
 #include "plume/expression/expression_builder.hpp"
+#include "plume/memory/adapter.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/types/validity_mask.hpp"
 #include "duckdb/common/types/vector.hpp"
+#include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector/unified_vector_format.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
+#include <string>
+#include <unordered_map>
 
 namespace plume::exec {
 
@@ -128,12 +133,96 @@ struct BuildDataHolder : duckdb::AuxiliaryDataHolder {
 
 } // namespace
 
+// One dictionary for a build column whose chunks each carry a small dictionary of their own
+// (e.g. one per dictionary-encoded input block): their entries merged, each hashed once.
+struct MergedDictionary {
+    duckdb::buffer_ptr<duckdb::DictionaryEntry> entry; // merged values, NULL entry last
+    std::vector<std::vector<uint32_t>> remap;          // per chunk: its dictionary index -> merged
+};
+
 struct JoinOperator::BuildData {
     std::vector<std::unique_ptr<DataChunk>> chunks;
     std::vector<idx_t> starts; // first build row id of each chunk
     // formats[col][chunk]: each build column of each chunk (set by FinishBuild).
     std::vector<std::vector<UnifiedVectorFormat>> formats;
+    // dicts[col]: the merged dictionary build rows of that column are emitted over (null: gathered flat).
+    std::vector<std::unique_ptr<MergedDictionary>> dicts;
 };
+
+namespace {
+
+// Merges the chunks' dictionaries of a build column, or null if a chunk carries none (or the
+// merged one would be too big to be carried over further).
+std::unique_ptr<MergedDictionary> MergeDictionaries(const std::vector<std::unique_ptr<DataChunk>> &chunks, idx_t col,
+                                                    const std::vector<UnifiedVectorFormat> &formats,
+                                                    const LogicalType &type) {
+    for (const auto &chunk : chunks) {
+        if (!memory::CarriesDictionary(chunk->data[col])) {
+            return nullptr;
+        }
+    }
+    const bool is_varchar = type.InternalType() == duckdb::PhysicalType::VARCHAR;
+    const idx_t width = duckdb::GetTypeIdSize(type.InternalType());
+    auto merged = std::make_unique<MergedDictionary>();
+    std::unordered_map<std::string, uint32_t> index; // value bytes -> merged entry
+    std::vector<std::pair<idx_t, idx_t>> origin;     // merged entry -> (chunk, its dictionary index)
+    constexpr uint32_t kNull = UINT32_MAX;
+    for (idx_t k = 0; k < chunks.size(); k++) {
+        const auto &f = formats[k];
+        const idx_t size = duckdb::DictionaryVector::DictionarySize(chunks[k]->data[col]).GetIndex();
+        auto &remap = merged->remap.emplace_back(size);
+        for (idx_t i = 0; i < size; i++) {
+            if (!f.validity.RowIsValid(i)) {
+                remap[i] = kNull;
+                continue;
+            }
+            std::string key;
+            if (is_varchar) {
+                const auto &str = UnifiedVectorFormat::GetData<duckdb::string_t>(f)[i];
+                key.assign(str.GetData(), str.GetSize());
+            } else {
+                key.assign(reinterpret_cast<const char *>(f.data + i * width), width);
+            }
+            auto [it, inserted] = index.emplace(std::move(key), static_cast<uint32_t>(origin.size()));
+            if (inserted) {
+                origin.emplace_back(k, i);
+                if (origin.size() + 1 > memory::kMaxCarriedDictionary) {
+                    return nullptr;
+                }
+            }
+            remap[i] = it->second;
+        }
+    }
+    // The values (strings copied into the dictionary's own heap) plus the NULL entry.
+    const idx_t entries = origin.size() + 1;
+    Vector values(type, entries);
+    for (idx_t e = 0; e < origin.size(); e++) {
+        const auto &f = formats[origin[e].first];
+        const idx_t i = origin[e].second;
+        if (is_varchar) {
+            FlatVector::GetDataMutable<duckdb::string_t>(values)[e] =
+                duckdb::StringVector::AddString(values, UnifiedVectorFormat::GetData<duckdb::string_t>(f)[i]);
+        } else {
+            std::memcpy(FlatVector::GetDataMutable(values) + e * width, f.data + i * width, width);
+        }
+    }
+    if (is_varchar) {
+        FlatVector::GetDataMutable<duckdb::string_t>(values)[origin.size()] = duckdb::string_t();
+    }
+    FlatVector::ValidityMutable(values).SetInvalid(origin.size());
+    FlatVector::SetSize(values, entries);
+    for (auto &remap : merged->remap) {
+        for (auto &m : remap) {
+            m = m == kNull ? static_cast<uint32_t>(origin.size()) : m;
+        }
+    }
+    static std::atomic<uint64_t> next_id {0};
+    merged->entry = duckdb::make_buffer<duckdb::DictionaryEntry>(std::move(values));
+    merged->entry->id = "plume-join-dict-" + std::to_string(next_id.fetch_add(1, std::memory_order_relaxed));
+    return merged;
+}
+
+} // namespace
 
 JoinOperator::JoinOperator(std::vector<uint32_t> left_keys, std::vector<uint32_t> right_keys,
         duckdb::vector<LogicalType> left_types, duckdb::vector<LogicalType> right_types,
@@ -270,6 +359,10 @@ void JoinOperator::FinishBuild() {
                 build_->chunks[k]->data[c].ToUnifiedFormat(build_->formats[c][k]);
             }
         }
+        build_->dicts.resize(right_types_.size());
+        for (idx_t c = 0; c < right_types_.size(); c++) {
+            build_->dicts[c] = MergeDictionaries(build_->chunks, c, build_->formats[c], right_types_[c]);
+        }
     }
     build_finished_ = true;
 }
@@ -291,6 +384,17 @@ void JoinOperator::LocateBuildRows(const SelectionVector &rsel, idx_t count) {
 void JoinOperator::BuildColumn(idx_t col, const SelectionVector &rsel, idx_t count, Vector &out) {
     if (build_->chunks.size() == 1) {
         out.Slice(build_->chunks[0]->data[col], rsel, count);
+        return;
+    }
+    if (const auto &merged = build_->dicts[col]) {
+        // Over the merged dictionary (call LocateBuildRows first).
+        SelectionVector sel(count);
+        const auto *formats = build_->formats[col].data();
+        for (idx_t i = 0; i < count; i++) {
+            const uint32_t chunk = loc_chunk_[i];
+            sel.set_index(i, merged->remap[chunk][formats[chunk].sel->get_index(loc_row_[i])]);
+        }
+        out.Dictionary(merged->entry, sel, count);
         return;
     }
     // Gather into a flat vector (call LocateBuildRows first).

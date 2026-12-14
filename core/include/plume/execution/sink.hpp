@@ -47,7 +47,7 @@ public:
 // holds max_bytes.
 class BlockSink final : public Sink {
 public:
-    explicit BlockSink(OutputEmit emit, size_t max_bytes = kOutputMaxBytes);
+    explicit BlockSink(OutputEmit emit, size_t max_bytes = kOutputMaxBytes, bool allow_dictionary = false);
     ~BlockSink() override;
 
     void Bind(const Schema &schema, uint32_t partitions) override;
@@ -58,6 +58,7 @@ private:
     void Emit(uint32_t partition);
 
     OutputEmit emit_;
+    bool allow_dictionary_; // allow dictionary encoded serialization
     size_t max_bytes_;
     Schema schema_;
 

@@ -6,6 +6,9 @@
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
+#ifdef PLUME_UBENCH_TRACE
+#include "duckdb/common/vector/dictionary_vector.hpp"
+#endif
 
 #include <cstdint>
 #include <memory>
@@ -44,6 +47,19 @@ Result<void> OutputOperator::Push(std::unique_ptr<DataChunk> chunk) {
     if (!chunk || chunk->size() == 0) {
         return Ok();
     }
+
+#ifdef PLUME_UBENCH_TRACE
+    for (idx_t c = 0; c < formats_.size(); c++) {
+        const Vector &v = chunk->data[c];
+        uint64_t dict_entries = 0;
+        if (v.GetVectorType() == duckdb::VectorType::DICTIONARY_VECTOR) {
+            const auto size = duckdb::DictionaryVector::DictionarySize(v);
+            dict_entries = size.IsValid() ? size.GetIndex() : 0;
+        }
+        trace::RecordOutputVector(static_cast<uint32_t>(c), static_cast<uint8_t>(v.GetVectorType()),
+                                  chunk->size(), dict_entries);
+    }
+#endif
 
     for (idx_t c = 0; c < formats_.size(); c++) {
         chunk->data[c].ToUnifiedFormat(formats_[c]);

@@ -24,9 +24,9 @@ struct OwnedBlock {
 //===----------------------------------------------------------------------===//
 
 static constexpr uint32_t kBlockMagic = 0x424D4C50; // "PLMB"
-static constexpr uint16_t kFormatVersion = 1;
-static constexpr uint64_t kDataAlign = 16;    // data-region alignment
-static constexpr uint64_t kValidityAlign = 8; // validity_t word alignment
+static constexpr uint16_t kFormatVersion = 2;       // columns flat or dictionary-encoded
+static constexpr uint64_t kDataAlign = 16;          // data-region alignment
+static constexpr uint64_t kValidityAlign = 8;       // validity_t word alignment
 
 struct BlockHeader {
     uint32_t magic;          // kBlockMagic
@@ -45,6 +45,11 @@ static_assert(sizeof(BlockHeader) == 64, "BlockHeader layout pinned");
 
 // flags bit meanings for ColumnDescriptor::flags
 static constexpr uint8_t kColNullable = 0x01;
+static constexpr uint8_t kColDictionary = 0x02; // dictionary encoded column (no validity mask)
+static constexpr uint8_t kColIndex8 = 0x04;     // 1 byte index per row (otherwise 2 bytes per index)
+
+// Upper limit on a dictionary's entries (the NULL entry needs an index too).
+static constexpr uint32_t kMaxDictEntries = 65534;
 
 struct ColumnDescriptor {
     uint8_t type_id;
@@ -53,9 +58,9 @@ struct ColumnDescriptor {
     uint8_t flags;
     uint32_t name_offset;
     uint32_t name_length;
-    uint32_t reserved0;
-    uint64_t data_offset;     // absolute; fixed-width array (string_t[] for VARCHAR)
-    uint64_t validity_offset; // absolute; 0 == column is all-valid (no mask stored)
+    uint32_t dict_size;       // dictionary-encoded only: entries, the NULL entry not included
+    uint64_t data_offset;     // absolute; fixed-width array (string_t[] for VARCHAR); dictionary: indices
+    uint64_t validity_offset; // absolute; 0 == column is all-valid (no mask stored); dictionary: values
 };
 static_assert(sizeof(ColumnDescriptor) == 32, "ColumnDescriptor layout pinned");
 

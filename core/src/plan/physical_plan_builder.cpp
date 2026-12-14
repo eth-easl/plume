@@ -99,13 +99,19 @@ private:
 
     Stage &StageAt(size_t idx) { return *physical_->stages[idx]; }
 
+    size_t AddStage(std::unique_ptr<Stage> stage, bool split_assigned) {
+        const size_t idx = physical_->stages.size();
+        stage->pipeline.output_config.dictionary_blocks = cfg_.dictionary_blocks;
+        physical_->stages.push_back(std::move(stage));
+        split_assigned_.push_back(split_assigned);
+        return idx;
+    }
+
     size_t NewStage(StageType type, Schema input_schema) {
         const size_t idx = physical_->stages.size();
         auto stage = std::make_unique<Stage>(type, idx);
         stage->pipeline.input_schema = std::move(input_schema);
-        physical_->stages.push_back(std::move(stage));
-        split_assigned_.push_back(false);
-        return idx;
+        return AddStage(std::move(stage), /*split_assigned=*/false);
     }
 
     size_t NewLeafStage(const Node &scan) {
@@ -115,9 +121,7 @@ private:
         stage->scan = scan.ScanPtr();
         stage->source_splits = SplitCount(cfg_, source.source->cardinality);
         stage->pipeline.input_schema = scan.OutputSchema();
-        physical_->stages.push_back(std::move(stage));
-        split_assigned_.push_back(false);
-        return idx;
+        return AddStage(std::move(stage), /*split_assigned=*/false);
     }
 
     // Stands for the set an earlier round stored; already split as it was written.
@@ -127,9 +131,7 @@ private:
         auto stage = std::make_unique<MaterializedStage>(idx, m.set_ident);
         stage->pipeline.input_schema = node.OutputSchema();
         stage->pipeline.output_split = SplitOver(node, m.keys, m.partitions);
-        physical_->stages.push_back(std::move(stage));
-        split_assigned_.push_back(true);
-        return idx;
+        return AddStage(std::move(stage), /*split_assigned=*/true);
     }
 
     // A stage passing `source`'s output on, split by `split`.

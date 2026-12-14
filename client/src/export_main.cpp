@@ -46,6 +46,8 @@ plume::Result<Args> ParseArgs(int argc, char **argv) {
             a.config.filter_pushdown = false;
         } else if (arg == "--no-optimize-remote-fetching") {
             a.config.optimize_remote_fetching = false;
+        } else if (arg == "--dictionary-blocks") {
+            a.config.dictionary_blocks = true;
         } else if (arg == "--max-splits") {
             TRY(auto v, next("--max-splits"));
             a.config.max_splits = static_cast<uint32_t>(std::stoul(v));
@@ -99,7 +101,7 @@ plume::Result<int> RunMain(int argc, char **argv) {
     if (args.sql.empty()) {
         fprintf(stderr,
                 "usage: %s [sql] [--output PREFIX] [--no-pre-aggregate] [--no-projection-pushdown] "
-                "[--no-filter-pushdown] [--no-optimize-remote-fetching] [--max-splits N] "
+                "[--no-filter-pushdown] [--no-optimize-remote-fetching] [--dictionary-blocks] [--max-splits N] "
                 "[--target-rows-per-split N] [--max-region-size N] [--fetcher-threads N] [--adaptive] "
                 "[--max-planning-rounds N] [--print-plan]\n"
                 "       (sql read from stdin if omitted)\n",

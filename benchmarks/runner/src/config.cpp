@@ -89,6 +89,9 @@ Result<BenchmarkConfig> BenchmarkConfig::FromJsonFile(const std::string &path) {
         if (data.contains("filterPushdown")) {
             cfg.planner_config.filter_pushdown = data.at("filterPushdown").get<bool>();
         }
+        if (data.contains("dictionaryBlocks")) {
+            cfg.planner_config.dictionary_blocks = data.at("dictionaryBlocks").get<bool>();
+        }
         if (data.contains("optimizeRemoteFetching")) {
             cfg.planner_config.optimize_remote_fetching = data.at("optimizeRemoteFetching").get<bool>();
         }

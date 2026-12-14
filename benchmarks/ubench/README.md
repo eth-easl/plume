@@ -57,6 +57,7 @@ and remote table references.
 | `-o, --output PATH` | output `.ub` file (default `query.ub`) |
 | `--name NAME` | plan label recorded in the trace |
 | `--no-pre-aggregate` / `--no-projection-pushdown` / `--no-filter-pushdown` | client compile toggles |
+| `--dictionary-blocks` | carry small input dictionaries over into dictionary-encoded output blocks |
 
 SQL is read from the argument or stdin.
 
@@ -76,6 +77,8 @@ The runner is configured entirely by a JSON file (see
 | `reps` | repeat this many times, report each wall time (default 1) |
 | `trace` | write the collected trace to this path (omit to skip) |
 | `quiet` | suppress the progress lines (default false) |
+| `result` | write the result rows to this path, sorted and tab-separated (to compare runs) |
+| `block_stats` | path prefix: analyze every stage's output blocks and write `<prefix>.blocks.csv` (per stage and column: rows, flat bytes split into data/validity/VARCHAR heap, per-block distinct counts, and the size with a per-block dictionary encoding using 4-byte or the narrowest indices, plus the per-block cheaper of flat/dictionary) and `<prefix>.vectors.csv` (the DuckDB vector types the output operator received per column, with summed dictionary sizes). Runs on the last rep only; prints a per-stage summary unless `quiet`. |
 
 ## Execution model
 

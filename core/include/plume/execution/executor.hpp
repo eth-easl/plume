@@ -25,7 +25,8 @@ public:
     // Builds the operator chain from the pipeline template and attaches a BlockSink using `emit` 
     // to emit blocks.
     Result<void> Build(const PipelineTemplate &pipeline, OutputEmit emit) {
-        return Build(pipeline, std::make_unique<BlockSink>(std::move(emit)));
+        return Build(pipeline, std::make_unique<BlockSink>(
+            std::move(emit), kOutputMaxBytes, pipeline.output_config.dictionary_blocks));
     }
 
     // Pushes a chunk to the leading join operator build side (fails if first operator is not a join).

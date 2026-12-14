@@ -226,6 +226,72 @@ TEST_CASE("plume_pq_stage: decode a region + run pipeline") {
     CHECK(rows[3] == std::make_pair(4, 100));
 }
 
+TEST_CASE("plume_pq_stage: dictionary blocks carry a dictionary page over (split output)") {
+    for (bool dictionary_blocks : {false, true}) {
+        mock::Reset();
+        std::vector<int32_t> ids;
+        std::vector<uint32_t> codes;
+        for (int32_t i = 0; i < 1000; i++) {
+            ids.push_back(i);
+            codes.push_back(uint32_t(i % 3));
+        }
+        auto id_chunk = PlainInt32Chunk(ids);
+        auto amt_chunk = DictInt32Chunk({100, 200, 300}, codes, 2);
+
+        parquet::Region region;
+        parquet::DataChunk dc0 {};
+        dc0.row_group_idx = 0;
+        dc0.column_idx = 0;
+        dc0.size = int64_t(id_chunk.size());
+        dc0.req_idx = 0;
+        parquet::DataChunk dc1 {};
+        dc1.row_group_idx = 0;
+        dc1.column_idx = 1;
+        dc1.size = int64_t(amt_chunk.size());
+        dc1.req_idx = 1;
+        region.row_groups.push_back({dc0, dc1});
+        region.requests.push_back({0, dc0.size});
+        region.requests.push_back({0, dc1.size});
+
+        PipelineTemplate desc;
+        desc.input_schema.columns = {{"id", I32(), false}, {"amount", I32(), false}};
+        desc.output_split = {{0}, 3};
+        desc.output_config.dictionary_blocks = dictionary_blocks;
+        auto blob = plume::SerializePipeline(desc);
+        mock::AddInput(0, mock::MakeBuffer(blob.data(), blob.size()), "template", 0);
+        mock::AddInput(1, region.Serialize(), "region", 0);
+        mock::AddInput(2, mock::MakeBuffer(id_chunk.data(), id_chunk.size()), "0", 0);
+        mock::AddInput(2, mock::MakeBuffer(amt_chunk.data(), amt_chunk.size()), "1", 0);
+        CHECK(fn::RunParquetStage().is_ok());
+
+        std::vector<std::pair<int32_t, int32_t>> rows;
+        size_t dict_blocks = 0;
+        for (auto *out : mock::OutputsForSet(0)) {
+            auto *h = reinterpret_cast<const memory::BlockHeader *>(out->buffer.data());
+            auto *descs = reinterpret_cast<const memory::ColumnDescriptor *>(out->buffer.data() + h->schema_offset);
+            CHECK((descs[0].flags & memory::kColDictionary) == 0); // plain page: flat
+            if (descs[1].flags & memory::kColDictionary) {
+                dict_blocks++;
+                CHECK(descs[1].dict_size <= 3 && (descs[1].flags & memory::kColIndex8));
+            }
+            Schema schema;
+            auto chunks =
+                memory::ImportBlockChunks(const_cast<uint8_t *>(out->buffer.data()), out->buffer.size(), schema).unwrap();
+            for (auto &c : chunks) {
+                for (idx_t r = 0; r < c->size(); r++) {
+                    rows.emplace_back(c->GetValue(0, r).GetValue<int32_t>(), c->GetValue(1, r).GetValue<int32_t>());
+                }
+            }
+        }
+        std::sort(rows.begin(), rows.end());
+        CHECK(rows.size() == 1000);
+        for (int32_t i = 0; i < int32_t(rows.size()); i++) {
+            CHECK(rows[i] == std::make_pair(i, 100 * (i % 3 + 1)));
+        }
+        CHECK(dictionary_blocks ? dict_blocks > 0 : dict_blocks == 0);
+    }
+}
+
 TEST_CASE("plume_pq_stage: emits dynamic filter bounds when the pipeline builds one") {
     mock::Reset();
 
@@ -465,6 +531,38 @@ TEST_CASE("ColumnChunkReader: dictionary of a fully dictionary-encoded chunk") {
     auto plain = PlainInt32Chunk({1, 2});
     parquet::ColumnChunkReader p(plain.data(), plain.size(), I32(), false);
     CHECK(p.Dictionary(duckdb::LogicalType::INTEGER) == nullptr);
+}
+
+TEST_CASE("ColumnChunkReader: windows across dictionary pages stay dictionary vectors (plain fallback flat)") {
+    // Dictionary page, then two RLE_DICTIONARY pages of 3 rows, then a PLAIN page of 2 rows.
+    auto dict_data = PlainInt32({10, 20, 30});
+    auto chunk = Concat(DictPageHeader(3, int32_t(dict_data.size()), int32_t(dict_data.size())), dict_data);
+    for (const std::vector<uint32_t> &idx : {std::vector<uint32_t> {0, 1, 2}, std::vector<uint32_t> {2, 2, 0}}) {
+        std::vector<uint8_t> page {2};
+        auto rle = RleBitPack(idx, 2);
+        page.insert(page.end(), rle.begin(), rle.end());
+        chunk = Concat(chunk, Concat(DataPageV1Header(3, ENC_RLE_DICTIONARY, int32_t(page.size()), int32_t(page.size())),
+                                     page));
+    }
+    chunk = Concat(chunk, PlainInt32Chunk({7, 8}));
+    const std::vector<int32_t> all = {10, 20, 30, 30, 30, 10, 7, 8};
+    for (size_t window : {2, 4, 5, 8}) {
+        parquet::ColumnChunkReader r(chunk.data(), chunk.size(), I32(), /*nullable=*/false);
+        std::vector<int32_t> got;
+        size_t n;
+        do {
+            duckdb::Vector vec(duckdb::LogicalType::INTEGER);
+            n = r.ReadInto(vec, window);
+            const bool dict_only = got.size() + n <= 6; // rows of the dictionary pages only
+            if (n > 0) {
+                CHECK((vec.GetVectorType() == duckdb::VectorType::DICTIONARY_VECTOR) == dict_only);
+            }
+            for (size_t i = 0; i < n; i++) {
+                got.push_back(vec.GetValue(i).GetValue<int32_t>());
+            }
+        } while (n > 0);
+        CHECK_MSG(got == all, "window " + std::to_string(window));
+    }
 }
 
 TEST_CASE("plume_pq_stage: dynamic filter checks a dictionary-encoded key column's dictionary") {

@@ -1,5 +1,6 @@
 #include "stage_runner.hpp"
 #include "abi_ubench.hpp"
+#include "block_stats.hpp"
 #include "mem_tracker.hpp"
 
 #include "plume/common/trace.hpp"
@@ -259,6 +260,13 @@ Result<BlockSet> StageGraphRunner::Run() {
             return Error(out.error().message());
         }
         outputs_[s.id] = std::move(out).unwrap();
+        if (block_stats_) {
+            // Before any consumer imports (and swizzles) the blocks.
+            auto r = AnalyzeStageOutput(outputs_[s.id], (*block_stats_)[s.id]);
+            if (r.is_error()) {
+                return Error("ubench: block stats of stage " + std::to_string(s.id) + ": " + r.error().message());
+            }
+        }
     }
 
     BlockSet result;

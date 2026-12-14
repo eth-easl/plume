@@ -6,6 +6,7 @@
 
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/types/value.hpp"
+#include "duckdb/common/vector/dictionary_vector.hpp"
 
 #include <algorithm>
 #include <set>
@@ -150,7 +151,8 @@ std::multiset<std::string> RunJoin(JoinKind kind, const std::vector<Row> &probe,
                                    const duckdb::vector<LogicalType> &ltypes,
                                    const duckdb::vector<LogicalType> &rtypes, bool residual,
                                    const std::vector<idx_t> &build_chunk_sizes, memory::Allocator &alloc,
-                                   std::vector<std::unique_ptr<DataChunk>> &keep, idx_t &capture_rows) {
+                                   std::vector<std::unique_ptr<DataChunk>> &keep, idx_t &capture_rows,
+                                   bool dict_build = false, size_t *dict_outputs = nullptr) {
     duckdb::unique_ptr<duckdb::Expression> pred;
     if (residual) {
         // build.v (natural index 3 + 2) > probe.w (index 1)
@@ -165,7 +167,24 @@ std::multiset<std::string> RunJoin(JoinKind kind, const std::vector<Row> &probe,
     join->SetNext(&capture);
     idx_t begin = 0;
     for (idx_t size : build_chunk_sizes) {
-        join->PushBuild(MakeChunk(alloc, rtypes, build, begin, begin + size)).unwrap();
+        auto chunk = MakeChunk(alloc, rtypes, build, begin, begin + size);
+        if (dict_build) {
+            // Every payload column a dictionary over the chunk's own values (as an imported
+            // dictionary-encoded block gives them).
+            duckdb::SelectionVector sel(size);
+            for (idx_t r = 0; r < size; r++) {
+                sel.set_index(r, r);
+            }
+            static int next = 0;
+            for (idx_t c = 1; c < rtypes.size(); c++) {
+                duckdb::Vector values(rtypes[c]);
+                values.Reference(chunk->data[c]);
+                auto entry = duckdb::make_buffer<duckdb::DictionaryEntry>(std::move(values));
+                entry->id = "test-build-dict-" + std::to_string(next++);
+                chunk->data[c].Dictionary(entry, sel, size);
+            }
+        }
+        join->PushBuild(std::move(chunk)).unwrap();
         begin += size;
     }
     join->FinishBuild();
@@ -187,6 +206,18 @@ std::multiset<std::string> RunJoin(JoinKind kind, const std::vector<Row> &probe,
         }
     }
     capture_rows = capture.rows.size();
+    if (dict_outputs) {
+        *dict_outputs = 0;
+        for (auto &chunk : capture.chunks) {
+            for (idx_t c = 0; c < chunk->ColumnCount(); c++) {
+                const auto &v = chunk->data[c];
+                if (v.GetVectorType() == duckdb::VectorType::DICTIONARY_VECTOR &&
+                    duckdb::DictionaryVector::DictionaryId(v).rfind("plume-join-dict-", 0) == 0) {
+                    (*dict_outputs)++;
+                }
+            }
+        }
+    }
     for (auto &chunk : capture.chunks) {
         keep.push_back(std::move(chunk));
     }
@@ -234,6 +265,43 @@ TEST_CASE("join operator: every kind matches a nested-loop reference (single and
                                              std::to_string(expected.size()));
                 }
                 CHECK(capture_rows == expected.size());
+            }
+        }
+    }
+}
+
+TEST_CASE("join operator: build columns of many dictionary chunks are emitted over one merged dictionary") {
+    memory::Allocator alloc;
+    const duckdb::vector<LogicalType> ltypes = {LogicalType::INTEGER, LogicalType::BIGINT, LogicalType::VARCHAR};
+    const duckdb::vector<LogicalType> rtypes = {LogicalType::INTEGER, LogicalType::VARCHAR, LogicalType::BIGINT};
+    // Few distinct payload values (long strings and NULLs among them), so the merged dictionary stays small.
+    std::vector<Row> build;
+    for (int64_t i = 0; i < 5000; i++) {
+        Value k = i % 17 == 0 ? Value(LogicalType::INTEGER) : Value::INTEGER(static_cast<int32_t>(i % 300));
+        Value str = i % 11 == 0 ? Value(LogicalType::VARCHAR)
+                                : Value(i % 2 ? "s" + std::to_string(i % 7)
+                                              : "a long build string, not inlined " + std::to_string(i % 23));
+        build.push_back({k, str, Value::BIGINT(i % 9)}); // (the residual's reference can't take NULLs)
+    }
+    std::vector<Row> probe;
+    for (int64_t i = 0; i < 3000; i++) {
+        probe.push_back({i % 13 == 0 ? Value(LogicalType::INTEGER) : Value::INTEGER(static_cast<int32_t>(i % 400)),
+                         Value::BIGINT(i), Value("probe " + std::to_string(i))});
+    }
+    std::vector<std::unique_ptr<DataChunk>> keep;
+    for (auto kind : {JoinKind::INNER, JoinKind::LEFT, JoinKind::RIGHT, JoinKind::OUTER}) {
+        for (bool residual : {false, true}) {
+            const auto expected = Reference(kind, probe, build, ltypes, rtypes, residual);
+            for (const std::vector<idx_t> &layout : {std::vector<idx_t> {5000}, std::vector<idx_t> {700, 2048, 1, 2251}}) {
+                idx_t capture_rows = 0;
+                size_t dict_outputs = 0;
+                const auto got = RunJoin(kind, probe, build, ltypes, rtypes, residual, layout, alloc, keep,
+                                         capture_rows, /*dict_build=*/true, &dict_outputs);
+                CHECK_MSG(got == expected, "dictionary build side: join kind " +
+                                               std::to_string(static_cast<int>(kind)) + " differs");
+                if (layout.size() > 1) {
+                    CHECK_MSG(dict_outputs > 0, "build columns were not emitted over the merged dictionary");
+                }
             }
         }
     }

@@ -1065,6 +1065,30 @@ TEST_CASE("split: max_splits=1 leaves every stage unpartitioned") {
     }
 }
 
+TEST_CASE("split: dictionary_blocks reaches every stage's output config (and survives serialization)") {
+    duckdb::DuckDB db(nullptr);
+    auto con = MakeDb(db);
+    const std::string sql = "SELECT region, sum(amount) FROM orders o JOIN customers c "
+                            "ON o.cust = c.c_id GROUP BY region ORDER BY region";
+    for (bool dictionary_blocks : {false, true}) {
+        PlannerConfig cfg = Cfg(true, 4, 1);
+        cfg.dictionary_blocks = dictionary_blocks;
+        auto cfg_bytes = SerializeToBuffer(cfg);
+        CHECK(DeserializeFromBytes<PlannerConfig>(cfg_bytes.data(), cfg_bytes.size()).dictionary_blocks ==
+              dictionary_blocks);
+        auto plan = BuildPhysicalPlan(con, sql, cfg).unwrap();
+        for (const auto &s : plan->stages) {
+            CHECK(s->pipeline.output_config.dictionary_blocks == dictionary_blocks);
+            auto bytes = plume::SerializePipeline(s->pipeline);
+            CHECK(plume::DeserializePipeline(bytes).unwrap().output_config.dictionary_blocks == dictionary_blocks);
+        }
+        // The in-memory tables give flat blocks, so this only checks the switch changes nothing else.
+        MockRuntime runtime(con);
+        auto rows = PlumeRows(runtime.Run(*plan));
+        CHECK(rows == DuckRows(con, sql));
+    }
+}
+
 TEST_CASE("split: join inputs co-partition by their join keys") {
     duckdb::DuckDB db(nullptr);
     auto con = MakeDb(db);

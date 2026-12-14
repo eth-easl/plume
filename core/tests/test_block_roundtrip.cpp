@@ -10,6 +10,7 @@
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/datetime.hpp"
 #include "duckdb/common/types/value.hpp"
+#include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 
 #include <cstdlib>
@@ -393,6 +394,277 @@ TEST_CASE("BlockWriter: growing, full, heap-limited, oversized-row and partial b
         }
         CHECK_MSG(got == expected, "BlockWriter lost or changed rows");
     }
+}
+
+
+namespace {
+
+using Dict = duckdb::buffer_ptr<duckdb::DictionaryEntry>;
+
+// A dictionary vector over `dict` (its values, some NULL), rows referencing entries pick(r).
+void MakeDictionary(duckdb::Vector &out, const Dict &dict, idx_t dict_size, idx_t rows,
+                    const std::function<idx_t(idx_t)> &pick) {
+    duckdb::SelectionVector sel(rows);
+    for (idx_t r = 0; r < rows; r++) {
+        sel.set_index(r, pick(r));
+    }
+    CHECK(dict->data.size() == dict_size);
+    out.Dictionary(dict, sel, rows);
+}
+
+// A dictionary with an id (as parquet dictionary pages and dictionary-encoded blocks have).
+Dict DictValues(const LogicalType &type, const std::vector<Value> &values) {
+    static int next = 0;
+    auto dict = duckdb::make_buffer<duckdb::DictionaryEntry>(duckdb::Vector(type, values.size()));
+    for (idx_t i = 0; i < values.size(); i++) {
+        dict->data.SetValue(i, values[i]);
+    }
+    FlatVector::SetSize(dict->data, values.size());
+    dict->id = "test-dict-" + std::to_string(next++);
+    return dict;
+}
+
+struct DictBlockStats {
+    size_t blocks = 0, dict_blocks = 0;
+    std::vector<size_t> dict_columns; // per column: blocks storing it dictionary-encoded
+    std::vector<size_t> index8;       // per column: of which with 1-byte indices
+};
+
+// Imports every block (both ways), collecting the rows and how the columns were stored.
+std::multiset<std::string> ReadBlocks(std::vector<DataBuffer> &blocks, size_t ncol, size_t max_bytes,
+                                      DictBlockStats &st) {
+    std::multiset<std::string> got;
+    st.dict_columns.assign(ncol, 0);
+    st.index8.assign(ncol, 0);
+    for (auto &block : blocks) {
+        auto *h = reinterpret_cast<const BlockHeader *>(block.data());
+        CHECK(h->total_size == block.size());
+        CHECK_MSG(block.size() <= max_bytes || h->row_count == 1, "block over the cap with more than one row");
+        auto *descs = reinterpret_cast<const ColumnDescriptor *>(block.data() + h->schema_offset);
+        bool any = false;
+        for (size_t c = 0; c < ncol; c++) {
+            if (descs[c].flags & kColDictionary) {
+                any = true;
+                st.dict_columns[c]++;
+                st.index8[c] += (descs[c].flags & kColIndex8) ? 1 : 0;
+            }
+        }
+        CHECK(h->format_version == kFormatVersion);
+        st.blocks++;
+        st.dict_blocks += any ? 1 : 0;
+
+        // Whole-block import (join build side) and chunked import must agree. Both import copies:
+        // importing swizzles the block's strings in place.
+        std::vector<uint8_t> whole_copy(block.data(), block.data() + block.size());
+        std::vector<uint8_t> copy(block.data(), block.data() + block.size());
+        DataChunk chunk;
+        Schema parsed;
+        ImportBlock(whole_copy.data(), whole_copy.size(), chunk, parsed).unwrap();
+        std::multiset<std::string> whole;
+        for (idx_t r = 0; r < chunk.size(); r++) {
+            whole.insert(RenderRow(chunk, r));
+        }
+        for (size_t c = 0; c < ncol; c++) {
+            if (descs[c].flags & kColDictionary) {
+                CHECK(chunk.data[c].GetVectorType() == duckdb::VectorType::DICTIONARY_VECTOR);
+                CHECK(duckdb::DictionaryVector::DictionarySize(chunk.data[c]).GetIndex() == descs[c].dict_size + 1);
+            }
+        }
+        Schema parsed2;
+        auto chunks = ImportBlockChunks(copy.data(), copy.size(), parsed2).unwrap();
+        std::multiset<std::string> chunked;
+        for (auto &ch : chunks) {
+            for (idx_t r = 0; r < ch->size(); r++) {
+                chunked.insert(RenderRow(*ch, r));
+            }
+        }
+        CHECK_MSG(whole == chunked, "ImportBlock and ImportBlockChunks disagree");
+        got.insert(whole.begin(), whole.end());
+    }
+    return got;
+}
+
+} // namespace
+
+TEST_CASE("BlockWriter: carries small input dictionaries over into dictionary-encoded blocks") {
+    Allocator alloc;
+    Schema schema;
+    schema.columns = {{"k", {TypeId::INT8}, true},
+                      {"s", {TypeId::VARCHAR}, true},
+                      {"d", {TypeId::DECIMAL, 15, 2}, true},
+                      {"h", {TypeId::HUGEINT}, true},
+                      {"v", {TypeId::INT64}, false}};
+    const duckdb::vector<LogicalType> types = {LogicalType::TINYINT, LogicalType::VARCHAR,
+                                               LogicalType::DECIMAL(15, 2), LogicalType::HUGEINT,
+                                               LogicalType::BIGINT};
+    // Two "row groups" with their own dictionaries over overlapping values (merged entries must be
+    // deduplicated), NULL entries included; long strings too.
+    std::vector<Dict> dicts;
+    auto add_dicts = [&](int salt) {
+        std::vector<Value> k, s, d, h;
+        for (int i = 0; i < 20; i++) {
+            k.push_back(i == 7 ? Value(LogicalType::TINYINT) : Value::TINYINT(int8_t(i + salt)));
+            s.push_back(i == 3 ? Value(LogicalType::VARCHAR)
+                               : Value(i % 2 ? "short" + std::to_string(i + salt)
+                                             : "a long dictionary string, not inlined " + std::to_string(i + salt)));
+            d.push_back(Value::DECIMAL(int64_t(i + salt) * 25, 15, 2));
+            h.push_back(i == 5 ? Value(LogicalType::HUGEINT) : Value::HUGEINT(hugeint_t(i + salt) * 1000003));
+        }
+        dicts.push_back(DictValues(types[0], k));
+        dicts.push_back(DictValues(types[1], s));
+        dicts.push_back(DictValues(types[2], d));
+        dicts.push_back(DictValues(types[3], h));
+    };
+    add_dicts(0);
+    add_dicts(10); // overlaps entries 10..19 of the first
+    // A big dictionary (as a source, too big to carry over: column stays flat in those blocks).
+    std::vector<Value> big;
+    for (int i = 0; i < 5000; i++) {
+        big.push_back(Value::DECIMAL(int64_t(i), 15, 2));
+    }
+    auto big_dict = DictValues(types[2], big);
+
+    int64_t next_v = 0;
+    auto make_chunk = [&](idx_t rows, int group, bool flat_strings, bool big_decimal) {
+        auto chunk = std::make_unique<DataChunk>();
+        chunk->Initialize(alloc.Get(), types, rows);
+        for (idx_t c = 0; c < 4; c++) {
+            const idx_t seed = idx_t(next_v);
+            MakeDictionary(chunk->data[c], dicts[group * 4 + c], 20, rows,
+                           [&](idx_t r) { return (r * 7 + seed + c) % 20; });
+        }
+        if (big_decimal) {
+            MakeDictionary(chunk->data[2], big_dict, 5000, rows, [&](idx_t r) { return (r * 131) % 5000; });
+        }
+        if (flat_strings) {
+            chunk->data[1].Flatten(rows);
+        }
+        for (idx_t r = 0; r < rows; r++) {
+            chunk->data[4].SetValue(r, Value::BIGINT(next_v++));
+        }
+        chunk->SetChildCardinality(rows);
+        return chunk;
+    };
+    struct Input {
+        idx_t rows;
+        int group;
+        bool flat_strings, big_decimal;
+    };
+    const std::vector<Input> inputs = {
+        {STANDARD_VECTOR_SIZE, 0, false, false}, {STANDARD_VECTOR_SIZE, 1, false, false},
+        {1000, 0, false, false},                 {STANDARD_VECTOR_SIZE, 1, false, true},  // big source dictionary
+        {STANDARD_VECTOR_SIZE, 0, true, false},  // strings arrive flat: block ends, column flat from then on
+        {STANDARD_VECTOR_SIZE, 1, false, false}, {777, 0, false, false},
+    };
+
+    for (uint32_t partitions : {1u, 5u}) {
+        for (size_t max_bytes : {size_t(16u << 10), size_t(1u << 20)}) {
+            std::vector<DataBuffer> blocks;
+            auto sink = std::make_unique<exec::BlockSink>(
+                [&](const std::string &, size_t, DataBuffer buf, size_t, uint64_t rows) {
+                    CHECK(rows == reinterpret_cast<const BlockHeader *>(buf.data())->row_count);
+                    blocks.push_back(std::move(buf));
+                },
+                max_bytes, true);
+            auto op = exec::MakeOutputOperator(schema, {4}, partitions, std::move(sink));
+            std::multiset<std::string> expected;
+            next_v = 0;
+            for (const auto &in : inputs) {
+                auto chunk = make_chunk(in.rows, in.group, in.flat_strings, in.big_decimal);
+                for (idx_t r = 0; r < chunk->size(); r++) {
+                    expected.insert(RenderRow(*chunk, r));
+                }
+                op->Push(std::move(chunk)).unwrap();
+            }
+            op->Finish().unwrap();
+
+            DictBlockStats st;
+            auto got = ReadBlocks(blocks, schema.size(), max_bytes, st);
+            CHECK_MSG(got == expected, "dictionary blocks lost or changed rows at " + std::to_string(partitions) +
+                                           " partitions, " + std::to_string(max_bytes) + " bytes");
+            CHECK(st.dict_blocks > 0);
+            CHECK(st.dict_columns[0] > 0 && st.dict_columns[0] == st.index8[0]); // <= 30 entries: 1-byte indices
+            CHECK(st.dict_columns[1] > 0 && st.dict_columns[1] < st.blocks);     // flat once strings arrived flat
+            CHECK(st.dict_columns[3] > 0);
+            CHECK(st.dict_columns[4] == 0); // never a dictionary in the input
+
+            // Carried over again: dictionary blocks as the next stage's input keep their dictionaries.
+            std::vector<DataBuffer> again;
+            {
+                auto sink2 = std::make_unique<exec::BlockSink>(
+                    [&](const std::string &, size_t, DataBuffer buf, size_t, uint64_t) { again.push_back(std::move(buf)); },
+                    max_bytes, true);
+                auto op2 = exec::MakeOutputOperator(schema, {4}, 3, std::move(sink2));
+                for (auto &block : blocks) {
+                    Schema parsed;
+                    auto chunks = ImportBlockChunks(block.mutable_data(), block.size(), parsed).unwrap();
+                    for (auto &ch : chunks) {
+                        op2->Push(std::move(ch)).unwrap();
+                    }
+                }
+                op2->Finish().unwrap();
+            }
+            DictBlockStats st2;
+            auto got2 = ReadBlocks(again, schema.size(), max_bytes, st2);
+            CHECK_MSG(got2 == expected, "re-encoding dictionary blocks lost or changed rows");
+            CHECK(st2.dict_columns[0] > 0);
+        }
+    }
+
+    // Disabled: the same input gives flat blocks only.
+    std::vector<DataBuffer> blocks;
+    auto sink = std::make_unique<exec::BlockSink>(
+        [&](const std::string &, size_t, DataBuffer buf, size_t, uint64_t) { blocks.push_back(std::move(buf)); },
+        16u << 10, false);
+    auto op = exec::MakeOutputOperator(schema, {4}, 2, std::move(sink));
+    for (const auto &in : inputs) {
+        op->Push(make_chunk(in.rows, in.group, in.flat_strings, in.big_decimal)).unwrap();
+    }
+    op->Finish().unwrap();
+    DictBlockStats st;
+    ReadBlocks(blocks, schema.size(), 16u << 10, st);
+    CHECK(st.dict_blocks == 0);
+}
+
+TEST_CASE("BlockWriter: a dictionary outgrowing the block's entry limit ends the block") {
+    Allocator alloc;
+    Schema schema;
+    schema.columns = {{"x", {TypeId::INT32}, false}};
+    const duckdb::vector<LogicalType> types = {LogicalType::INTEGER};
+    std::vector<Value> values;
+    for (int i = 0; i < 4000; i++) {
+        values.push_back(Value::INTEGER(i));
+    }
+    auto dict = DictValues(types[0], values);
+    // 4 KiB blocks hold ~1900 rows, so at most ~950 entries.
+    memory::BlockWriter writer(schema, 4u << 10, true);
+    std::vector<DataBuffer> blocks;
+    std::multiset<std::string> expected;
+    for (int k = 0; k < 6; k++) {
+        DataChunk chunk;
+        chunk.Initialize(alloc.Get(), types, STANDARD_VECTOR_SIZE);
+        // The first chunks reuse a few entries; later ones spread over the whole dictionary.
+        MakeDictionary(chunk.data[0], dict, 4000, STANDARD_VECTOR_SIZE,
+                       [&](idx_t r) { return k < 2 ? r % 10 : (r * 2003 + idx_t(k)) % 4000; });
+        chunk.SetChildCardinality(STANDARD_VECTOR_SIZE);
+        for (idx_t r = 0; r < chunk.size(); r++) {
+            expected.insert(RenderRow(chunk, r));
+        }
+        duckdb::UnifiedVectorFormat f;
+        chunk.data[0].ToUnifiedFormat(f);
+        for (idx_t done = 0; done < chunk.size();) {
+            done += writer.Append(&f, nullptr, done, chunk.size() - done, &chunk.data[0]);
+            if (done < chunk.size()) {
+                blocks.push_back(writer.Finish());
+            }
+        }
+    }
+    blocks.push_back(writer.Finish());
+    DictBlockStats st;
+    auto got = ReadBlocks(blocks, 1, 4u << 10, st);
+    CHECK_MSG(got == expected, "entry-limited dictionary blocks lost or changed rows");
+    CHECK(st.blocks >= 2);
+    CHECK(st.dict_columns[0] >= 1 && st.dict_columns[0] < st.blocks);
 }
 
 int main() {

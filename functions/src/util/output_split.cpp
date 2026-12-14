@@ -182,7 +182,7 @@ private:
 
 std::unique_ptr<exec::Sink> MakeSink(const exec::OutputConfig &config, exec::OutputEmit emit) {
     if (config.format == exec::OutputFormat::PLUME_BLOCKS) {
-        return std::make_unique<exec::BlockSink>(std::move(emit), kSplitMaxBytes);
+        return std::make_unique<exec::BlockSink>(std::move(emit), kSplitMaxBytes, config.dictionary_blocks);
     }
     return std::make_unique<EncodedSink>(std::move(emit), config, kSplitMaxBytes, kParquetRowGroupRows);
 }

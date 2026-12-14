@@ -41,6 +41,21 @@ void Record(int op_index, Phase phase, uint64_t dur_ns);
 
 std::vector<Event> CollectAll();
 
+// Output vector statistics: the rows the output operator received per (stage, column, DuckDB
+// VectorType), summed over the invocations.
+struct OutputVectorStat {
+    uint16_t stage_id = 0;
+    uint32_t column = 0;
+    uint8_t vector_type = 0;
+    uint64_t vectors = 0;
+    uint64_t rows = 0;
+    uint64_t dict_entries = 0;
+};
+
+void RecordOutputVector(uint32_t column, uint8_t vector_type, uint64_t rows, uint64_t dict_entries);
+
+std::vector<OutputVectorStat> CollectOutputVectorStats();
+
 void Clear();
 
 } // namespace plume::trace

@@ -6,7 +6,8 @@ namespace plume::exec {
 
 using duckdb::idx_t;
 
-BlockSink::BlockSink(OutputEmit emit, size_t max_bytes) : emit_(std::move(emit)), max_bytes_(max_bytes) {}
+BlockSink::BlockSink(OutputEmit emit, size_t max_bytes, bool allow_dictionary)
+    : emit_(std::move(emit)), allow_dictionary_(allow_dictionary), max_bytes_(max_bytes) {}
 
 BlockSink::~BlockSink() = default;
 
@@ -20,15 +21,16 @@ void BlockSink::Bind(const Schema &schema, uint32_t partitions) {
 Result<void> BlockSink::Append(uint32_t partition, const OutputRows &rows) {
     auto &writer = writers_[partition];
     if (!writer) {
-        writer = std::make_unique<memory::BlockWriter>(schema_, max_bytes_);
+        writer = std::make_unique<memory::BlockWriter>(schema_, max_bytes_, allow_dictionary_);
     }
 
     const duckdb::sel_t *sel = rows.sel ? rows.sel->data() : nullptr;
+    const duckdb::Vector *vectors = allow_dictionary_ && rows.chunk.ColumnCount() > 0 ? &rows.chunk.data[0] : nullptr;
 
-    idx_t done = writer->Append(rows.formats, sel, 0, rows.count);
+    idx_t done = writer->Append(rows.formats, sel, 0, rows.count, vectors);
     while (done < rows.count) {
         Emit(partition); // full
-        done += writer->Append(rows.formats, sel, done, rows.count - done);
+        done += writer->Append(rows.formats, sel, done, rows.count - done, vectors);
     }
     return Ok();
 }

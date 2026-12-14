@@ -14,6 +14,8 @@
 
 namespace plume::ubench {
 
+struct StageBlockStats;
+
 using Block = std::vector<uint8_t>;
 using BlockSet = std::vector<Block>;
 // A stage output, split by the partition index each block was tagged with.
@@ -36,6 +38,9 @@ public:
     // across partitions). Fails if any stage invocation errored.
     Result<BlockSet> Run();
 
+    // Analyze every stage's output blocks into `stats` (see block_stats.hpp); null: off.
+    void SetBlockStats(std::map<int, StageBlockStats> *stats) { block_stats_ = stats; }
+
 private:
     // Run one stage entirely, returning its partitioned output.
     Result<PartitionedBlocks> RunStage(const UbStage &s);
@@ -52,6 +57,7 @@ private:
     std::unordered_map<int, const UbStage *> by_id_;
     std::unordered_map<int, uint16_t> num_ops_; // stage id -> operator count (for trace sizing)
     std::unordered_map<int, PartitionedBlocks> outputs_;
+    std::map<int, StageBlockStats> *block_stats_ = nullptr;
 };
 
 } // namespace plume::ubench

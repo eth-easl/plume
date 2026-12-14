@@ -21,3 +21,17 @@ A **block** is one contiguous, self-describing, DuckDB-native columnar chunk: PO
   │                           │  referenced by an in-block offset
   └───────────────────────────┘
   ```
+
+## Dictionary-encoded columns
+
+Any column of a block (`format_version` 2, `kFormatVersion`) may be dictionary-encoded. Such a
+column's descriptor has `kColDictionary` set and:
+
+- `data_offset`: one index per row, 2 bytes (`uint16_t`), or 1 byte with `kColIndex8`;
+- `validity_offset`: the dictionary, `dict_size` values laid out like a flat column's data (VARCHAR
+  `string_t`s with long strings in the varchar heap), followed by a NULL entry at index `dict_size`;
+- no validity mask: a NULL row references the NULL entry.
+
+`BlockWriter` only writes them with `allow_dictionary`, for columns whose input carries a small
+DuckDB dictionary with an id (see `memory::CarriesDictionary`). Import returns them as
+`DICTIONARY_VECTOR`s over the dictionary in the block.

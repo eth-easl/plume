@@ -21,6 +21,8 @@ struct RunConfig {
     uint32_t reps = 1;       // repeat the run this many times, reporting each wall time
     bool quiet = false;      // suppress the per-rep progress prints
     bool track_memory = false; // record each invocation's heap peak (accurate with threads = 1)
+    std::string block_stats_prefix; // write <prefix>.blocks.csv / .vectors.csv; empty -> off
+    std::string result_path;        // write the result rows (sorted, tab-separated); empty -> off
 
     // url-prefix substitutions for local fetch resolution (FROM -> TO).
     std::vector<std::pair<std::string, std::string>> rewrites;

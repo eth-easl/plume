@@ -11,13 +11,17 @@ void BeginInvocation(uint16_t, uint32_t, uint16_t, uint16_t) {}
 void EndInvocation() {}
 void Record(int, Phase, uint64_t) {}
 std::vector<Event> CollectAll() { return {}; }
+void RecordOutputVector(uint32_t, uint8_t, uint64_t, uint64_t) {}
+std::vector<OutputVectorStat> CollectOutputVectorStats() { return {}; }
 void Clear() {}
 
 } // namespace plume::trace
 
 #else // PLUME_UBENCH_TRACE
 
+#include <map>
 #include <mutex>
+#include <tuple>
 #include <vector>
 
 namespace plume::trace {
@@ -47,6 +51,9 @@ struct ThreadTrace {
 
     // Finalized events across all invocations this thread ran.
     std::vector<Event> events;
+
+    // Output vector statistics keyed by (stage, column, vector type).
+    std::map<std::tuple<uint16_t, uint32_t, uint8_t>, OutputVectorStat> vectors;
 };
 
 // Each worker thread accumulates into its own ThreadTrace.
@@ -134,10 +141,46 @@ std::vector<Event> CollectAll() {
     return all;
 }
 
+void RecordOutputVector(uint32_t column, uint8_t vector_type, uint64_t rows, uint64_t dict_entries) {
+    ThreadTrace &tt = Local();
+    if (!tt.open) {
+        return;
+    }
+    auto &s = tt.vectors[{tt.stage_id, column, vector_type}];
+    s.stage_id = tt.stage_id;
+    s.column = column;
+    s.vector_type = vector_type;
+    s.vectors += 1;
+    s.rows += rows;
+    s.dict_entries += dict_entries;
+}
+
+std::vector<OutputVectorStat> CollectOutputVectorStats() {
+    std::lock_guard<std::mutex> lock(g_registry_mutex);
+    std::map<std::tuple<uint16_t, uint32_t, uint8_t>, OutputVectorStat> merged;
+    for (ThreadTrace *tt : g_registry) {
+        for (const auto &[key, s] : tt->vectors) {
+            auto &m = merged[key];
+            m.stage_id = s.stage_id;
+            m.column = s.column;
+            m.vector_type = s.vector_type;
+            m.vectors += s.vectors;
+            m.rows += s.rows;
+            m.dict_entries += s.dict_entries;
+        }
+    }
+    std::vector<OutputVectorStat> all;
+    for (auto &[key, s] : merged) {
+        all.push_back(s);
+    }
+    return all;
+}
+
 void Clear() {
     std::lock_guard<std::mutex> lock(g_registry_mutex);
     for (ThreadTrace *tt : g_registry) {
         tt->events.clear();
+        tt->vectors.clear();
         tt->slots.clear();
         tt->open = false;
     }

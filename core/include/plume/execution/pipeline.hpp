@@ -32,8 +32,9 @@ enum class OutputFormat : uint8_t {
 
 struct OutputConfig {
     OutputFormat format = OutputFormat::PLUME_BLOCKS;
-    csv::CSVOptions csv;        // CSV only
-    int32_t parquet_codec = 0;  // PARQUET only (0 = UNCOMPRESSED)
+    csv::CSVOptions csv;            // CSV only
+    int32_t parquet_codec = 0;      // PARQUET only (0 = UNCOMPRESSED)
+    bool dictionary_blocks = false; // BLOCKS only: allow dictionary encoded blocks
 
     void Serialize(duckdb::Serializer &s) const;
     static OutputConfig Deserialize(duckdb::Deserializer &d);

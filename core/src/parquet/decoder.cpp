@@ -4,12 +4,15 @@
 
 #include "duckdb/common/types/selection_vector.hpp"
 #include "duckdb/common/types/vector.hpp"
+#include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 
 #include "snappy.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <stdexcept>
 
@@ -849,48 +852,92 @@ void ColumnChunkReader::EnsureDictVector(const duckdb::LogicalType &type) {
     if (dict_vec_built_) {
         return;
     }
-    dict_vec_ = std::make_unique<duckdb::Vector>(type, dict_size_ + 1);
+    static std::atomic<uint64_t> next_id {0};
+    // A new entry per dictionary page (never mutated once built, as its id promises).
+    dict_entry_ = duckdb::make_buffer<duckdb::DictionaryEntry>(duckdb::Vector(type, dict_size_ + 1));
+    dict_entry_->id = "plume-pq-dict-" + std::to_string(next_id.fetch_add(1, std::memory_order_relaxed));
+    duckdb::Vector &dict = dict_entry_->data;
     if (is_varchar_) {
-        auto *d = FlatVector::GetDataMutable<string_t>(*dict_vec_);
+        auto *d = FlatVector::GetDataMutable<string_t>(dict);
         for (size_t i = 0; i < dict_size_; i++) {
-            d[i] = StringVector::AddString(*dict_vec_, dict_views_[i].ptr, dict_views_[i].len);
+            d[i] = StringVector::AddString(dict, dict_views_[i].ptr, dict_views_[i].len);
         }
     } else {
-        std::memcpy(FlatVector::GetDataMutable(*dict_vec_), dict_raw_.data(), dict_size_ * stride_);
+        std::memcpy(FlatVector::GetDataMutable(dict), dict_raw_.data(), dict_size_ * stride_);
     }
-    FlatVector::ValidityMutable(*dict_vec_).SetInvalid(dict_size_); // null sentinel
-    FlatVector::SetSize(*dict_vec_, dict_size_ + 1);
+    FlatVector::ValidityMutable(dict).SetInvalid(dict_size_); // null sentinel
+    FlatVector::SetSize(dict, dict_size_ + 1);
     dict_vec_built_ = true;
 }
 
 // Emit `m` rows of the current dictionary-encoded page as a DICTIONARY_VECTOR that
 // references the shared dictionary via a selection vector — no per-row value copy.
-void ColumnChunkReader::EmitDictVector(duckdb::Vector &vec, size_t m) {
-    EnsureDictVector(vec.GetType());
-    duckdb::SelectionVector sel(m); // owned SelectionData; shared into the dict buffer
+void ColumnChunkReader::DictIndices(duckdb::SelectionVector &sel, size_t dst_off, size_t m) {
     if (!page_has_nulls_) {
         for (size_t i = 0; i < m; i++) {
             const uint32_t idx = page_indices_[page_val_cursor_ + i];
             if (idx >= dict_size_) {
                 throw std::runtime_error("parquet: dictionary index out of range");
             }
-            sel.set_index(i, idx);
+            sel.set_index(dst_off + i, idx);
         }
         page_val_cursor_ += m;
     } else {
         for (size_t i = 0; i < m; i++) {
             if (page_def_[page_cursor_ + i] == 0) {
-                sel.set_index(i, dict_size_); // null sentinel
+                sel.set_index(dst_off + i, dict_size_); // null sentinel
                 continue;
             }
             const uint32_t idx = page_indices_[page_val_cursor_++];
             if (idx >= dict_size_) {
                 throw std::runtime_error("parquet: dictionary index out of range");
             }
-            sel.set_index(i, idx);
+            sel.set_index(dst_off + i, idx);
         }
     }
-    vec.Dictionary(*dict_vec_, dict_size_ + 1, sel, m);
+}
+
+bool ColumnChunkReader::OnDictPage() const {
+    return has_dict_ && (page_encoding_ == ENC_PLAIN_DICTIONARY || page_encoding_ == ENC_RLE_DICTIONARY);
+}
+
+// Emit up to `n` rows from dictionary-encoded pages as one DICTIONARY_VECTOR that references the
+// shared dictionary via a selection vector, no per-row value copy, also across page boundaries
+// (the pages of a column chunk share its dictionary). If a page of the window isn't dictionary
+// encoded (fallback to plain) or brings a new dictionary, the rows so far are materialized flat
+// and the rest gathered.
+size_t ColumnChunkReader::EmitDictVector(duckdb::Vector &vec, size_t n, const uint8_t *keep) {
+    EnsureDictVector(vec.GetType());
+    const auto entry = dict_entry_;
+    duckdb::SelectionVector sel(n); // owned SelectionData; shared into the dict buffer
+    size_t produced = 0;
+    while (produced < n) {
+        if (page_cursor_ == page_rows_ && !EnterNextDataPage()) {
+            break;
+        }
+        if (!OnDictPage() || dict_entry_ != entry || !dict_vec_built_) {
+            // Flat from here on: the dictionary rows so far, then gathered.
+            vec.Initialize(duckdb::VectorDataInitialization::UNINITIALIZED, std::max<size_t>(n, STANDARD_VECTOR_SIZE));
+            duckdb::VectorOperations::Copy(entry->data, vec, sel, produced, 0, 0);
+            while (produced < n) {
+                if (page_cursor_ == page_rows_ && !EnterNextDataPage()) {
+                    break;
+                }
+                const size_t m = std::min(n - produced, page_rows_ - page_cursor_);
+                EmitFromPage(vec, produced, m, keep);
+                produced += m;
+                page_cursor_ += m;
+            }
+            duckdb::FlatVector::SetSize(vec, produced);
+            return produced;
+        }
+        const size_t m = std::min(n - produced, page_rows_ - page_cursor_);
+        DictIndices(sel, produced, m);
+        produced += m;
+        page_cursor_ += m;
+    }
+    vec.Dictionary(entry, sel, produced);
+    return produced;
 }
 
 const duckdb::Vector *ColumnChunkReader::Dictionary(const duckdb::LogicalType &type) {
@@ -911,7 +958,7 @@ const duckdb::Vector *ColumnChunkReader::Dictionary(const duckdb::LogicalType &t
         pos_ += header_len + comp_size;
     }
     EnsureDictVector(type);
-    return dict_vec_.get();
+    return &dict_entry_->data;
 }
 
 bool ColumnChunkReader::EnterNextDataPage() {
@@ -1061,16 +1108,13 @@ size_t ColumnChunkReader::ReadInto(duckdb::Vector &vec, size_t n, const uint8_t 
     if (page_cursor_ == page_rows_ && !EnterNextDataPage()) {
         return 0;
     }
-    // Fast path: the whole request fits in the current dictionary-encoded page —
-    // emit it as a DICTIONARY_VECTOR (no gather / no per-row string copy). A window
-    // straddling a page boundary (the page's tail) falls through to the gather loop.
-    // Dictionary decode is already cheap, so `keep` is ignored here (Slice compacts).
-    const bool dict_page = has_dict_ && (page_encoding_ == ENC_PLAIN_DICTIONARY || page_encoding_ == ENC_RLE_DICTIONARY);
-    if (dict_page && (page_rows_ - page_cursor_) >= n) {
-        EmitDictVector(vec, n);
-        page_cursor_ += n;
-        emitted_ += n;
-        return n;
+    // Fast path: a dictionary-encoded page — emit a DICTIONARY_VECTOR (no gather / no
+    // per-row string copy), across page boundaries too. Dictionary decode is already
+    // cheap, so `keep` is ignored here (Slice compacts).
+    if (OnDictPage()) {
+        const size_t produced = EmitDictVector(vec, n, keep);
+        emitted_ += produced;
+        return produced;
     }
 
     size_t produced = 0;

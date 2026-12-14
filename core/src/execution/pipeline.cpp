@@ -36,6 +36,7 @@ void OutputConfig::Serialize(duckdb::Serializer &s) const {
     s.WriteProperty(100, "format", static_cast<uint8_t>(format));
     s.WriteProperty(101, "csv", csv);
     s.WriteProperty(102, "parquet_codec", parquet_codec);
+    s.WritePropertyWithDefault(103, "dictionary_blocks", dictionary_blocks, false);
 }
 
 OutputConfig OutputConfig::Deserialize(duckdb::Deserializer &d) {
@@ -43,6 +44,7 @@ OutputConfig OutputConfig::Deserialize(duckdb::Deserializer &d) {
     config.format = static_cast<OutputFormat>(d.ReadProperty<uint8_t>(100, "format"));
     config.csv = d.ReadProperty<csv::CSVOptions>(101, "csv");
     config.parquet_codec = d.ReadProperty<int32_t>(102, "parquet_codec");
+    config.dictionary_blocks = d.ReadPropertyWithExplicitDefault<bool>(103, "dictionary_blocks", false);
     return config;
 }
 
