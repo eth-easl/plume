@@ -1,87 +1,101 @@
 #pragma once
 
-#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace plume::dandelion {
 
-// A function (or metafunction) a composition can apply.
-struct FunctionDecl {
-    std::string name;
-    std::vector<std::string> inputs;
-    std::vector<std::string> outputs;
-    bool meta = false;
-    bool builtin = false; // provided by the runtime (no stdio output)
-
-    std::string ToDSL() const;
+// The functions a composition can apply.
+enum class Function {
+    HTTP,
+    PlumeStage,
+    PlumePqStage,
+    PlumeCsvStage,
+    PlumePqPrepare,
+    PlumeCsvPrepare,
+    PlumeDfCombine,
+    PlumePlanner
 };
 
-extern const FunctionDecl kHttp;
-extern const FunctionDecl kPlumeStage;
-extern const FunctionDecl kPlumeCsvStage;
-extern const FunctionDecl kPlumePqPrepare;
-extern const FunctionDecl kPlumePqStage;
-extern const FunctionDecl kPlumeDfCombine;
-extern const FunctionDecl kPlumePlanner;
+std::string FunctionName(Function f);
+std::string FunctionDecl(Function f);
+bool FunctionIsReduction(Function f);
+bool FunctionIsMeta(Function f);
 
-// How a function input reads its set(s).
-struct Input {
-    std::string mode; // all, keyed, each or anyKeyed
-    std::vector<std::string> sets;
-    // The function also runs if the set(s) hold no item.
-    bool optional = false;
-    // Lists the sets in braces even if there is only one.
-    bool grouped = false;
+// How the items of a function input are distributed among the function's invocations.
+enum class Sharding {
+    All,
+    Keyed,
+    Each,
+    AnyKeyed,
+    AnyEach,
+    ReduceAll,
+    ReduceKeyed
 };
 
-Input All(std::string set, bool optional = false);
-Input Keyed(std::string set, bool optional = false);
-Input Each(std::string set);
-Input AnyKeyed(std::string set);
+std::string ShardingName(Sharding s);
 
-struct Binding {
-    std::string param;
-    Input input;
+// Which keys of two keyed inputs get an invocation.
+enum class JoinStrategy {
+    Inner,
+    Left,
+    Right,
+    Full,
+    Cross
 };
 
-struct OutputBinding {
-    std::string var;
-    std::string param;
-};
+std::string JoinStrategyName(JoinStrategy s);
 
 // One function application.
-struct FunctionCall {
-    const FunctionDecl *decl = nullptr;
-    std::vector<Binding> inputs;
-    std::vector<std::string> meta_inputs; // metafunction only
-    std::vector<OutputBinding> outputs;
-    std::string join;                     // join strategy (empty = none)
+class FunctionCall {
+public:
+    explicit FunctionCall(Function f);
+
+    // `optional`: the function also runs if the sets hold no item.
+    // `reduce_feedback`: the output fed back into this input (reduce shardings only).
+    void AddInput(const std::string &param, Sharding sharding, const std::vector<std::string> &input_vars,
+        bool optional = false, const std::string &reduce_feedback = "");
+
+    void AddMetaInput(const std::string &input_var);
+
+    void AddOutput(const std::string &output, const std::string &output_var);
+
+    void AddMetaOutput(const std::string &output_var);
+
+    void SetJoinOrder(const std::string &first_param,
+        const std::vector<std::pair<JoinStrategy, std::string>> &joined_params);
+
+    Function GetFunction() const { return f_; }
 
     std::string ToDSL() const;
+
+private:
+    Function f_;
+    std::string in_;
+    std::string meta_in_;
+    std::string out_;
+    std::string join_order_;
 };
 
-FunctionCall Http(Input requests, std::string bodies);
-FunctionCall PlumeStage(const std::string &templ, Input in, std::optional<Input> in2, std::string out,
-                        const std::string &dyn_filter = {}, const std::string &join = {});
-FunctionCall PlumeCsvStage(const std::string &templ, Input chunk_info, Input buffers, std::string out,
-                           const std::string &dyn_filter = {});
-FunctionCall PlumePqPrepare(Input config, Input footer, Input url, std::optional<Input> dyn_filter,
-                            std::string region, std::string chunk_req);
-FunctionCall PlumePqStage(const std::string &templ, Input region, Input buffers, std::optional<Input> dyn_filter_in,
-                          std::string out, const std::string &dyn_filter = {});
-FunctionCall PlumeDfCombine(Input dyn_filter, std::string out);
-FunctionCall PlumePlanner(const std::string &cfg, const std::string &plan, std::vector<std::string> held_sets,
-                          std::string result);
+class Composition {
+public:
+    explicit Composition(std::string name);
 
-struct Composition {
-    std::string name;
-    std::vector<std::string> inputs;
-    std::vector<std::string> outputs;
-    std::vector<FunctionCall> calls;
+    void AddInput(const std::string &input_var);
+    void AddOutput(const std::string &output_var);
+    void AddCall(FunctionCall call);
+
+    const std::string &Name() const { return name_; }
 
     // The declarations of the functions it applies, then the composition.
     std::string ToDSL() const;
+
+private:
+    std::string name_;
+    std::string in_;
+    std::string out_;
+    std::vector<FunctionCall> calls_;
 };
 
 } // namespace plume::dandelion

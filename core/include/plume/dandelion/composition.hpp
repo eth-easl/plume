@@ -27,7 +27,6 @@ class ClientInputs {
 public:
     virtual ~ClientInputs() = default;
     virtual Result<DataItemVec> TableBlocks(const plan::ScanSource &scan) = 0;
-    // `page_index`: the page indexes fetched for prune-mode dynamic filters go in front of the footers.
     virtual Result<ParquetFooters> Footers(const plan::ScanSource &scan, bool page_index) = 0;
     virtual Result<ParquetRegions> Regions(const plan::LeafStage &leaf) = 0;
 };

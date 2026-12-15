@@ -1875,12 +1875,13 @@ TEST_CASE("dynamic filter e2e: a parallel producer's filter items are combined b
     const std::string src = std::to_string(in.source_stage);
     CHECK(Contains(comp.dsl, "function plume_df_combine (dynFilter) => (combDynFilter"));
     CHECK(Contains(comp.dsl, "dfltr_" + src + " = dynFilter"));
-    CHECK(Contains(comp.dsl, "plume_df_combine (dynFilter = all dfltr_" + src + ") => (dfltrc_" + src +
+    CHECK(Contains(comp.dsl, "reduce plume_df_combine (dynFilter = reduceAll dfltr_" + src + "<combDynFilter) => (dfltrc_" + src +
                                  " = combDynFilter);"));
     // Every consumer binds the combined items: only the combiner reads the raw ones.
     CHECK(Contains(comp.dsl, "inBuffers = keyed data_" + std::to_string(orders->idx) + ", dynFilter = all dfltrc_" + src));
     size_t raw_reads = 0;
-    const std::string raw = "all dfltr_" + src;
+    const std::string raw = " dfltr_" + src + "<";
+    CHECK(!Contains(comp.dsl, " all dfltr_" + src));
     for (size_t pos = comp.dsl.find(raw); pos != std::string::npos; pos = comp.dsl.find(raw, pos + 1)) {
         raw_reads++;
     }
