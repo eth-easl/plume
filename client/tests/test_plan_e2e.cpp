@@ -1631,15 +1631,20 @@ TEST_CASE("dynamic filter: star schema -> several builds filter one scan, bound 
         CHECK(Contains(comp.dsl, "dfltr_" + std::to_string(src) + " = dynFilter"));
     }
 
-    // The plan printer shows the taps and both ends of every filter edge.
+    // The plan printer shows the taps and both ends of every filter edge: the probe leaf lists each
+    // filter it applies with its source stage, each producer the filters it emits.
     const std::string text = plan->ToString();
     CHECK(Contains(text, "DYNAMIC_FILTER_BUILD"));
+    const std::string leaf_text = orders->ToString("");
+    CHECK(Contains(text, "dynamic filters applied:"));
     for (const auto &in : orders->dynamic_filter_inputs) {
-        const std::string f = "dynfilter #" + std::to_string(in.filter_id);
-        CHECK(Contains(text, f + ": " + orders->pipeline.input_schema.columns[in.scan_column].name +
-                                 " (file column " + std::to_string(in.file_column) + ") <- Stage #" +
-                                 std::to_string(in.source_stage) + "  (probe)"));
-        CHECK(Contains(text, f + " -> Stage #" + std::to_string(orders->idx)));
+        const std::string f = " #" + std::to_string(in.filter_id);
+        CHECK(Contains(leaf_text, f + ": " + orders->pipeline.input_schema.columns[in.scan_column].name +
+                                      " (file column " + std::to_string(in.file_column) + ") ← Stage #" +
+                                      std::to_string(in.source_stage) + (in.prune ? " [PRUNE]" : "") + "\n"));
+        const std::string producer_text = plan->stages[in.source_stage]->ToString("");
+        CHECK(Contains(producer_text, "dynamic filters produced:\n"));
+        CHECK(Contains(producer_text, f + "\n"));
     }
 }
 

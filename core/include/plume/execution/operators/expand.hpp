@@ -23,6 +23,8 @@ struct ExpandTemplate : OperatorTemplate {
 
     bool Equals(const OperatorTemplate &other) const override;
     void Serialize(duckdb::Serializer &s) const override;
+    Schema SchemaAfter(Schema s) const override;
+    std::string ToString(const Schema *s = nullptr) const override;
 };
 
 class ExpandOperator : public Operator {
@@ -40,7 +42,5 @@ private:
 };
 
 Result<std::unique_ptr<Operator>> BuildExpandTemplate(std::shared_ptr<ExpandTemplate> templ, memory::Allocator &alloc);
-
-Schema ExpandSchema(const ExpandTemplate &templ, const Schema &input_schema);
 
 } // namespace plume::exec

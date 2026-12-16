@@ -54,7 +54,7 @@ Result<void> Executor::Build(const PipelineTemplate &pipeline, std::unique_ptr<S
     if (!pipeline.operators.empty() && pipeline.operators[0]->type == OpType::JOIN) {
         auto join_templ = std::dynamic_pointer_cast<JoinTemplate>(pipeline.operators[0]);
         TRY(join_, BuildJoinTemplate(join_templ, SchemaTypes(cur_schema), alloc_));
-        cur_schema = JoinSchema(*join_templ, cur_schema);
+        cur_schema = join_templ->SchemaAfter(std::move(cur_schema));
         prev_op = static_cast<Operator *>(join_.get());
         join_->SetTraceOpIndex(0);
         op_idx = 1;
@@ -72,60 +72,52 @@ Result<void> Executor::Build(const PipelineTemplate &pipeline, std::unique_ptr<S
         case OpType::PROJECTION: {
             auto projection_templ = std::dynamic_pointer_cast<ProjectionTemplate>(op_templ);
             TRY(op, BuildProjectionTemplate(projection_templ, cur_types, alloc_));
-            cur_schema = ProjectionSchema(projection_templ->projections, cur_schema);
             break;
         }
         case OpType::FILTER: {
             auto filter_templ = std::dynamic_pointer_cast<FilterTemplate>(op_templ);
             TRY(op, BuildFilterTemplate(filter_templ, cur_types));
-            // schema unchanged
             break;
         }
         case OpType::LIMIT: {
             auto limit_templ = std::dynamic_pointer_cast<LimitTemplate>(op_templ);
             TRY(op, BuildLimitTemplate(limit_templ, cur_types));
-            // schema unchanged
             break;
         }
         case OpType::AGGREGATE: {
             auto aggregate_templ = std::dynamic_pointer_cast<AggregateTemplate>(op_templ);
             TRY(op, BuildAggregateTemplate(aggregate_templ, cur_types, alloc_));
-            cur_schema = AggregateSchema(*aggregate_templ, cur_schema);
             break;
         }
         case OpType::ORDER_BY: {
             auto sort_templ = std::dynamic_pointer_cast<SortTemplate>(op_templ);
             TRY(op, BuildSortTemplate(sort_templ, cur_types, alloc_));
-            // schema unchanged
             break;
         }
         case OpType::TOP_N: {
             auto top_n_templ = std::dynamic_pointer_cast<TopNTemplate>(op_templ);
             TRY(op, BuildTopNTemplate(top_n_templ, cur_types, alloc_));
-            // schema unchanged
             break;
         }
         case OpType::DYNAMIC_FILTER_BUILD: {
             auto dynamic_filter_templ = std::dynamic_pointer_cast<DynamicFilterBuildTemplate>(op_templ);
             TRY(op, BuildDynamicFilterBuildTemplate(dynamic_filter_templ, cur_types));
-            // schema unchanged
             break;
         }
         case OpType::WINDOW: {
             auto window_templ = std::dynamic_pointer_cast<WindowTemplate>(op_templ);
             TRY(op, BuildWindowTemplate(window_templ, cur_types, alloc_));
-            cur_schema = WindowSchema(*window_templ, cur_schema);
             break;
         }
         case OpType::EXPAND: {
             auto expand_templ = std::dynamic_pointer_cast<ExpandTemplate>(op_templ);
             TRY(op, BuildExpandTemplate(expand_templ, alloc_));
-            cur_schema = ExpandSchema(*expand_templ, cur_schema);
             break;
         }
         default:
             return Error("Plume: unknown operator type");
         }
+        cur_schema = op_templ->SchemaAfter(std::move(cur_schema));
 
         if(prev_op) {
             prev_op->SetNext(op.get());

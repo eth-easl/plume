@@ -25,6 +25,22 @@ using duckdb::UnifiedVectorFormat;
 using duckdb::Value;
 using duckdb::Vector;
 
+const char *JoinKindName(exec::JoinKind k) {
+    switch(k) {
+    case exec::JoinKind::INNER:      return "INNER";
+    case exec::JoinKind::LEFT:       return "LEFT";
+    case exec::JoinKind::RIGHT:      return "RIGHT";
+    case exec::JoinKind::OUTER:      return "OUTER";
+    case exec::JoinKind::SEMI:       return "SEMI";
+    case exec::JoinKind::ANTI:       return "ANTI";
+    case exec::JoinKind::SINGLE:     return "SINGLE";
+    case exec::JoinKind::MARK:       return "MARK";
+    case exec::JoinKind::RIGHT_SEMI: return "RIGHT_SEMI";
+    case exec::JoinKind::RIGHT_ANTI: return "RIGHT_ANTI";
+    }
+    return "?";
+}
+
 //===----------------------------------------------------------------------===//
 // JoinTemplate
 //===----------------------------------------------------------------------===//
@@ -72,6 +88,55 @@ void JoinTemplate::Serialize(duckdb::Serializer &s) const {
         }
     }
     s.WritePropertyWithDefault<uint64_t>(107, "keys_match_null", match_null_mask, 0);
+}
+
+// `s` is the left (probe) side's schema; its columns are reused in place.
+Schema JoinTemplate::SchemaAfter(Schema s) const {
+    using K = JoinKind;
+    const K k = kind;
+    const bool left_nullable = (k == K::RIGHT || k == K::OUTER);
+    const bool right_nullable = (k == K::LEFT || k == K::OUTER || k == K::SINGLE);
+
+    if (k == K::RIGHT_SEMI || k == K::RIGHT_ANTI) {
+        s.columns.clear();
+    } else if (left_nullable) {
+        for (auto &col : s.columns) {
+            col.nullable = true;
+        }
+    }
+    if (k != K::SEMI && k != K::ANTI && k != K::MARK) {
+        s.columns.reserve(s.columns.size() + right_schema.columns.size());
+        for (const auto &c : right_schema.columns) {
+            Column col = c;
+            col.nullable = col.nullable || right_nullable;
+            s.columns.push_back(std::move(col));
+        }
+    }
+    if (k == K::MARK) {
+        Column marker;
+        marker.name = "marker";
+        marker.type = ColumnType {TypeId::BOOLEAN};
+        marker.nullable = true;
+        s.columns.push_back(std::move(marker));
+    }
+    return s;
+}
+
+std::string JoinTemplate::ToString(const Schema *s) const {
+    const std::string kind_str = JoinKindName(kind);
+    std::string left_str;
+    for (size_t i = 0; i < left_keys.size(); i++) {
+        if (i) left_str += ", ";
+        uint32_t k = left_keys[i];
+        left_str += (s && k < s->columns.size()) ? s->columns[k].name : "#" + std::to_string(k);
+    }
+    std::string right_str;
+    for (size_t i = 0; i < right_keys.size(); i++) {
+        if (i) right_str += ", ";
+        uint32_t k = right_keys[i];
+        right_str += (k < right_schema.columns.size()) ? right_schema.columns[k].name : "#" + std::to_string(k);
+    }
+    return "JOIN { kind: " + kind_str + " left_keys: [" + left_str + "], right_keys: [" + right_str + "] }";
 }
 
 //===----------------------------------------------------------------------===//
@@ -590,37 +655,6 @@ Result<std::unique_ptr<JoinOperator>> BuildJoinTemplate(std::shared_ptr<JoinTemp
     return std::make_unique<JoinOperator>(templ->left_keys, templ->right_keys, std::move(left_types),
                                           std::move(right_types), alloc, templ->kind, std::move(residual),
                                           MatchNull(templ->keys_match_null, templ->left_keys.size()));
-}
-
-Schema JoinSchema(const JoinTemplate &templ, const Schema &left_schema) {
-    using K = JoinKind;
-    const K k = templ.kind;
-    const bool left_nullable = (k == K::RIGHT || k == K::OUTER);
-    const bool right_nullable = (k == K::LEFT || k == K::OUTER || k == K::SINGLE);
-
-    Schema out;
-    if (k != K::RIGHT_SEMI && k != K::RIGHT_ANTI) {
-        for (const auto &c : left_schema.columns) {
-            Column col = c;
-            col.nullable = col.nullable || left_nullable;
-            out.columns.push_back(std::move(col));
-        }
-    }
-    if (k != K::SEMI && k != K::ANTI && k != K::MARK) {
-        for (const auto &c : templ.right_schema.columns) {
-            Column col = c;
-            col.nullable = col.nullable || right_nullable;
-            out.columns.push_back(std::move(col));
-        }
-    }
-    if (k == K::MARK) {
-        Column marker;
-        marker.name = "marker";
-        marker.type = ColumnType {TypeId::BOOLEAN};
-        marker.nullable = true;
-        out.columns.push_back(std::move(marker));
-    }
-    return out;
 }
 
 } // namespace plume::exec

@@ -18,6 +18,8 @@ struct ProjectionTemplate : OperatorTemplate {
 
     bool Equals(const OperatorTemplate &other) const override;
     void Serialize(duckdb::Serializer &s) const override;
+    Schema SchemaAfter(Schema s) const override;
+    std::string ToString(const Schema *s = nullptr) const override;
 };
 
 class ProjectionOperator : public Operator {
@@ -39,7 +41,5 @@ private:
 
 Result<std::unique_ptr<Operator>> BuildProjectionTemplate(std::shared_ptr<ProjectionTemplate> templ,
     duckdb::vector<duckdb::LogicalType> col_types, memory::Allocator &alloc);
-
-Schema ProjectionSchema(const std::vector<expr::ExprNode> &projections, const Schema &input_schema);
 
 } // namespace plume::exec

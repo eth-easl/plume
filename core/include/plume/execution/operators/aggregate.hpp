@@ -36,6 +36,8 @@ struct AggregateTemplate : OperatorTemplate {
 
     bool Equals(const OperatorTemplate &other) const override;
     void Serialize(duckdb::Serializer &s) const override;
+    Schema SchemaAfter(Schema s) const override;
+    std::string ToString(const Schema *s = nullptr) const override;
 };
 
 struct AggregateBuild {
@@ -101,7 +103,5 @@ private:
 Result<std::unique_ptr<Operator>> BuildAggregateTemplate(std::shared_ptr<AggregateTemplate> templ,
                                                          duckdb::vector<duckdb::LogicalType> col_types,
                                                          memory::Allocator &alloc);
-
-Schema AggregateSchema(const AggregateTemplate &templ, const Schema &input_schema);
 
 } // namespace plume::exec

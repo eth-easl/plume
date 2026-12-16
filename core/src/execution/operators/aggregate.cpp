@@ -93,6 +93,50 @@ void AggregateTemplate::Serialize(duckdb::Serializer &s) const {
     });
 }
 
+Schema AggregateTemplate::SchemaAfter(Schema s) const {
+    Schema out;
+    for (size_t i = 0; i < group_keys.size(); i++) {
+        const auto &g = group_keys[i];
+        Column col;
+        if (g.kind == expr::ExprKind::REFERENCE && g.ref_index < s.columns.size()) {
+            col.name = s.columns[g.ref_index].name;
+        } else {
+            col.name = "key" + std::to_string(i);
+        }
+        col.type = g.return_type;
+        col.nullable = true;
+        out.columns.push_back(std::move(col));
+    }
+
+    for (const auto &agg : aggregates) {
+        Column col;
+        col.name = agg.func_name;
+        col.type = agg.return_type;
+        col.nullable = true;
+        out.columns.push_back(std::move(col));
+    }
+
+    return out;
+}
+
+std::string AggregateTemplate::ToString(const Schema *s) const {
+    const std::string gk_str = expr::FormatExprList(group_keys);
+    
+    std::string agg_str = "";
+    for (size_t i = 0; i < aggregates.size(); i++) {
+        if (i) agg_str += ", ";
+        const auto &agg = aggregates[i];
+        agg_str += agg.func_name + "(";
+        for (size_t j = 0; j < agg.arguments.size(); j++) {
+            if (j) agg_str += ", ";
+            agg_str += FormatExpr(agg.arguments[j], s);
+        }
+        agg_str += ") → " + agg.return_type.ToString();
+    }
+
+    return "AGGREGATE { group_keys: [" + gk_str + "], aggregates: [" + agg_str + "] }";
+}
+
 
 //===----------------------------------------------------------------------===//
 // AggregateOperator
@@ -382,32 +426,6 @@ Result<std::unique_ptr<Operator>> BuildAggregateTemplate(std::shared_ptr<Aggrega
 
     return std::unique_ptr<Operator>(
         std::make_unique<AggregateOperator>(std::move(group_exprs), std::move(builds), out_types, alloc));
-}
-
-Schema AggregateSchema(const AggregateTemplate &templ, const Schema &input_schema) {
-    Schema out;
-    for (size_t i = 0; i < templ.group_keys.size(); i++) {
-        const auto &g = templ.group_keys[i];
-        Column col;
-        if (g.kind == expr::ExprKind::REFERENCE && g.ref_index < input_schema.columns.size()) {
-            col.name = input_schema.columns[g.ref_index].name;
-        } else {
-            col.name = "key" + std::to_string(i);
-        }
-        col.type = g.return_type;
-        col.nullable = true;
-        out.columns.push_back(std::move(col));
-    }
-
-    for (const auto &agg : templ.aggregates) {
-        Column col;
-        col.name = agg.func_name;
-        col.type = agg.return_type;
-        col.nullable = true;
-        out.columns.push_back(std::move(col));
-    }
-
-    return out;
 }
 
 } // namespace plume::exec

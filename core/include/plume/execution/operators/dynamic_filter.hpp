@@ -118,6 +118,7 @@ struct DynamicFilterBuildTemplate : OperatorTemplate {
 
     bool Equals(const OperatorTemplate &other) const override;
     void Serialize(duckdb::Serializer &s) const override;
+    std::string ToString(const Schema *s = nullptr) const override;
 };
 
 class KeyCollector;

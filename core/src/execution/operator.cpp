@@ -15,6 +15,14 @@
 
 namespace plume::exec {
 
+Schema OperatorTemplate::SchemaAfter(Schema s) const {
+    return s;
+}
+
+std::string OperatorTemplate::ToString(const Schema *s) const {
+    return "UNKNOWN { }";
+}
+
 std::shared_ptr<OperatorTemplate> OperatorTemplate::DeserializeOperator(OpType type, duckdb::Deserializer &d) {
     switch (type) {
     case OpType::FILTER: {
