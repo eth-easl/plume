@@ -9,14 +9,12 @@
 #ifdef PLUME_COLORED_PRINTS
 #define ANSI_BOLD    "\033[1m"
 #define ANSI_GRAY    "\033[38;5;251m"
-#define ANSI_MAGENTA "\033[38;5;86m"
-#define ANSI_CYAN    "\033[38;5;87m"
+#define ANSI_CYAN    "\033[38;5;86m"
 #define ANSI_BLUE    "\033[38;5;80m"
 #define ANSI_RESET   "\033[0m"
 #else
 #define ANSI_BOLD    ""
 #define ANSI_GRAY    ""
-#define ANSI_MAGENTA ""
 #define ANSI_CYAN    ""
 #define ANSI_BLUE    ""
 #define ANSI_RESET   ""
@@ -152,7 +150,7 @@ void Stage::Print(std::ostream &out, const std::string &prefix) const {
     Schema current = pipeline.input_schema;
     for (size_t i = 0; i < pipeline.operators.size(); i++) {
         const auto &op = pipeline.operators[i];
-        out << PRINT_BLUE(prefix) << ANSI_CYAN << ' ' << i << ": " << op->ToString(&current) << '\n' << ANSI_RESET;
+        out << PRINT_BLUE(prefix) << ANSI_BLUE ANSI_BOLD << ' ' << i << ": " << op->ToString(&current) << '\n' << ANSI_RESET;
         current = op->SchemaAfter(std::move(current));
     }
 }
@@ -193,7 +191,7 @@ static void PrintStageTree(std::ostream &out, const PhysicalPlan &plan, size_t i
 
     // header line
     const std::string connector = indent.empty() ? "" : (is_last ? "┗━ " : "┣━ ");
-    out << ANSI_BLUE << indent << connector << ANSI_RESET ANSI_BOLD ANSI_MAGENTA 
+    out << ANSI_BLUE << indent << connector << ANSI_RESET ANSI_BOLD ANSI_CYAN 
         << "Stage #" << idx << ANSI_RESET << " " << StageHeader(*stage);
     if (!label.empty()) out << " " << label;
     out << '\n';
