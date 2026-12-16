@@ -125,9 +125,10 @@ struct ExprNode {
 // Adds `delta` to the index of every column reference in `node`.
 void OffsetReferences(ExprNode &node, uint32_t delta);
 
-} // namespace expr
+std::string FormatExpr(const ExprNode &e, const Schema *s = nullptr);
+std::string FormatExprList(const std::vector<ExprNode> &exprs, const Schema *s = nullptr);
 
-using Expression = expr::ExprNode;
+} // namespace expr
 
 // Convenience aliases so code in namespace plume can use ExprNode/ExprKind directly.
 using ExprNode = expr::ExprNode;

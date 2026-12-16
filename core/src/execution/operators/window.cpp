@@ -32,8 +32,27 @@ using duckdb::unique_ptr;
 using duckdb::Value;
 using duckdb::Vector;
 
+const char *WindowFunctionKindName(WindowFunctionKind k) {
+    switch (k) {
+        case WindowFunctionKind::AGGREGATE:  return "aggregate";
+        case WindowFunctionKind::ROW_NUMBER: return "row_number";
+        case WindowFunctionKind::RANK:       return "rank";
+        case WindowFunctionKind::DENSE_RANK: return "dense_rank";
+    }
+    return "?";
+}
+
+const char *WindowFrameName(WindowFrame f) {
+    switch (f) {
+        case WindowFrame::PARTITION:        return "partition";
+        case WindowFrame::ROWS_TO_CURRENT:  return "rows_to_current";
+        case WindowFrame::RANGE_TO_CURRENT: return "range_to_current";
+    }
+    return "?";
+}
+
 //===----------------------------------------------------------------------===//
-// WindowFunctionSpec / WindowTemplate
+// WindowFunctionSpec
 //===----------------------------------------------------------------------===//
 
 namespace {
@@ -93,6 +112,10 @@ WindowFunctionSpec WindowFunctionSpec::Deserialize(duckdb::Deserializer &d) {
     return spec;
 }
 
+//===----------------------------------------------------------------------===//
+// WindowTemplate
+//===----------------------------------------------------------------------===//
+
 bool WindowTemplate::Equals(const OperatorTemplate &other) const {
     if (other.type != type) return false;
     auto &o = static_cast<const WindowTemplate &>(other);
@@ -107,6 +130,39 @@ void WindowTemplate::Serialize(duckdb::Serializer &s) const {
     s.WriteList(101, "functions", functions.size(), [&](duckdb::Serializer::List &list, idx_t i) {
         list.WriteElement(functions[i]);
     });
+}
+
+Schema WindowTemplate::SchemaAfter(Schema s) const {
+    s.columns.reserve(s.columns.size() + functions.size());
+    for (size_t i = 0; i < functions.size(); i++) {
+        const auto &f = functions[i];
+        Column col;
+        col.name = f.kind == WindowFunctionKind::AGGREGATE ? f.func_name : "window" + std::to_string(i);
+        col.type = f.return_type;
+        col.nullable = true;
+        s.columns.push_back(std::move(col));
+    }
+    return s;
+}
+
+std::string WindowTemplate::ToString(const Schema *s) const {
+    std::string f_str;
+    for (size_t i = 0; i < functions.size(); i++) {
+        if (i) f_str += ", ";
+        const auto& f = functions[i];
+        f_str += f.kind == exec::WindowFunctionKind::AGGREGATE ? f.func_name : WindowFunctionKindName(f.kind);
+        f_str += "(" + expr::FormatExprList(f.arguments, s) + ") over (partition by: [" + 
+                 expr::FormatExprList(f.partitions, s) + "] order by: [";
+        for (size_t k = 0; k < f.orders.size(); k++) {
+            if (k) f_str += ", ";
+            f_str += f.orders[k].ToString(s);
+        }
+        f_str += "] frame: ";
+        f_str += WindowFrameName(f.frame);
+        f_str += ")";
+    }
+
+    return "WINDOW { functions: [" + f_str + "] }";
 }
 
 //===----------------------------------------------------------------------===//
@@ -499,19 +555,6 @@ Result<std::unique_ptr<Operator>> BuildWindowTemplate(std::shared_ptr<WindowTemp
         functions.push_back(std::move(impl));
     }
     return std::unique_ptr<Operator>(std::make_unique<WindowOperator>(std::move(functions), std::move(out_types), alloc));
-}
-
-Schema WindowSchema(const WindowTemplate &templ, const Schema &input_schema) {
-    Schema out = input_schema;
-    for (size_t i = 0; i < templ.functions.size(); i++) {
-        const auto &f = templ.functions[i];
-        Column col;
-        col.name = f.kind == WindowFunctionKind::AGGREGATE ? f.func_name : "window" + std::to_string(i);
-        col.type = f.return_type;
-        col.nullable = true;
-        out.columns.push_back(std::move(col));
-    }
-    return out;
 }
 
 } // namespace plume::exec

@@ -4,7 +4,6 @@
 
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
-#include "duckdb/common/types/vector.hpp"
 
 #include <algorithm>
 #include <numeric>
@@ -18,7 +17,6 @@ using duckdb::idx_t;
 using duckdb::LogicalType;
 using duckdb::unique_ptr;
 using duckdb::Value;
-using duckdb::Vector;
 
 //===----------------------------------------------------------------------===//
 // SortKey
@@ -42,6 +40,13 @@ SortKey SortKey::Deserialize(duckdb::Deserializer &d) {
     return k;
 }
 
+std::string SortKey::ToString(const Schema *s) const {
+    std::string out = FormatExpr(expr, s);
+    out += (order == exec::SortOrder::ASCENDING ? " ASC" : " DESC");
+    if (null_order == exec::NullOrder::NULLS_FIRST) out += " NULLS FIRST";
+    return out;
+}
+
 //===----------------------------------------------------------------------===//
 // SortTemplate
 //===----------------------------------------------------------------------===//
@@ -60,6 +65,15 @@ void SortTemplate::Serialize(duckdb::Serializer &s) const {
     s.WriteList(101, "sort_keys", sort_keys.size(), [&](duckdb::Serializer::List &list, duckdb::idx_t i) {
         list.WriteElement(sort_keys[i]);
     });
+}
+
+std::string SortTemplate::ToString(const Schema *s) const {
+    std::string sk_str = "";
+    for (size_t i = 0; i < sort_keys.size(); i++) {
+        if (i) sk_str += ", ";
+        sk_str += sort_keys[i].ToString(s);
+    }
+    return "ORDER_BY { sort_keys: [" + sk_str + "] }";
 }
 
 //===----------------------------------------------------------------------===//

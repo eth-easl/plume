@@ -8,8 +8,8 @@
 
 namespace plume::exec {
 
-using plume::memory::Allocator;
 using expr::BuildExpression;
+using expr::FormatExprList;
 
 using duckdb::DataChunk;
 using duckdb::LogicalType;
@@ -33,6 +33,28 @@ void ProjectionTemplate::Serialize(duckdb::Serializer &s) const {
     s.WriteList(101, "projections", projections.size(), [&](duckdb::Serializer::List &list, duckdb::idx_t i) {
         list.WriteElement(projections[i]);
     });
+}
+
+Schema ProjectionTemplate::SchemaAfter(Schema s) const {
+    Schema out;
+    out.columns.reserve(projections.size());
+    for (size_t i = 0; i < projections.size(); i++) {
+        const auto &p = projections[i];
+        Column col;
+        if (p.kind == expr::ExprKind::REFERENCE && p.ref_index < s.columns.size()) {
+            col.name = s.columns[p.ref_index].name;
+        } else {
+            col.name = "expr" + std::to_string(i);
+        }
+        col.type = p.return_type;
+        col.nullable = true;
+        out.columns.push_back(std::move(col));
+    }
+    return out;
+}
+
+std::string ProjectionTemplate::ToString(const Schema *s) const {
+    return "PROJECTION { projections: [" + FormatExprList(projections, s) + "] }";
 }
 
 //===----------------------------------------------------------------------===//
@@ -101,24 +123,6 @@ Result<std::unique_ptr<Operator>> BuildProjectionTemplate(std::shared_ptr<Projec
         exprs.push_back(std::move(built));
     }
     return std::unique_ptr<Operator>(std::make_unique<ProjectionOperator>(std::move(exprs), out_types, alloc));
-}
-
-Schema ProjectionSchema(const std::vector<Expression> &projections, const Schema &input_schema) {
-    Schema out;
-    out.columns.reserve(projections.size());
-    for (size_t i = 0; i < projections.size(); i++) {
-        const auto &p = projections[i];
-        Column col;
-        if (p.kind == expr::ExprKind::REFERENCE && p.ref_index < input_schema.columns.size()) {
-            col.name = input_schema.columns[p.ref_index].name;
-        } else {
-            col.name = "expr" + std::to_string(i);
-        }
-        col.type = p.return_type;
-        col.nullable = true;
-        out.columns.push_back(std::move(col));
-    }
-    return out;
 }
 
 } // namespace plume::exec

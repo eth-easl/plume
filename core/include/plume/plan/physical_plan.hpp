@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <ostream>
 #include <string>
 #include <vector>
 
@@ -18,6 +19,8 @@ enum class StageType {
     UNION,        // concatenates the outputs of all its input stages
     MATERIALIZED, // the stored output of an earlier planning round (runs nothing)
 };
+
+const char *StageTypeName(StageType s);
 
 // A dynamic filter a stage consumes.
 struct DynamicFilterInput {
@@ -55,17 +58,19 @@ struct Stage {
     // The dynamic filters this stage consumes.
     std::vector<DynamicFilterInput> dynamic_filter_inputs;
 
-    std::string ToString() const;
     const bool LeadsWithJoin() const { return type == StageType::JOIN; }
     const bool IsLeaf() const { return type == StageType::LEAF; }
     bool IsUnion() const { return type == StageType::UNION; }
     bool IsMaterialized() const { return type == StageType::MATERIALIZED; }
     bool ProducesDynFilter() const { return !dynamic_filter_outputs.empty(); }
     bool ConsumesDynFilter() const { return !dynamic_filter_inputs.empty(); }
+
     bool PrunesByDynFilter() const;
     bool RunsOnEmptyInput(size_t input) const;
-    // The distinct stages producing the consumed dynamic filters in ascending order.
     std::vector<uint32_t> DynFilterSourceStages(bool prune_only = false) const;
+
+    virtual void Print(std::ostream &out, const std::string &prefix) const;
+    virtual std::string ToString(const std::string &prefix) const;
 };
 
 struct LeafStage : Stage {
@@ -75,6 +80,9 @@ struct LeafStage : Stage {
     std::shared_ptr<const ScanSource> scan;
     // How many partitions to parallelize the source parsing over.
     uint32_t source_splits = 1;
+
+    void Print(std::ostream &out, const std::string &prefix) const override;
+    std::string ToString(const std::string &prefix) const override;
 };
 
 struct MaterializedStage : Stage {

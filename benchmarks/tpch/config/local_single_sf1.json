@@ -18,5 +18,5 @@
     "targetRowsPerSplit": 131072,
     "dynamicFilter": true,
 
-    "benchmarkConfig": { "repetitions": 2 }
+    "benchmarkConfig": { "repetitions": 1 }
 }

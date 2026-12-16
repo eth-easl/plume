@@ -162,7 +162,7 @@ Result<std::pair<NodeId, uint32_t>> Converter::AppendColumn(NodeId node, ExprNod
 
 Result<NodeId> Converter::AddAggregate(NodeId input, std::vector<ExprNode> groups, std::vector<exec::AggregateSpec> aggs) {
     auto t = std::make_shared<exec::AggregateTemplate>(std::move(aggs), std::move(groups));
-    const Schema out = exec::AggregateSchema(*t, SchemaOf(input));
+    const Schema out = t->SchemaAfter(SchemaOf(input));
     return plan_.AddOperator(input, std::move(t), out);
 }
 
@@ -187,7 +187,7 @@ Result<NodeId> Converter::BuildProjection(duckdb::LogicalOperator &op) {
         t->projections.push_back(std::move(proj));
     }
 
-    const Schema out = exec::ProjectionSchema(t->projections, SchemaOf(prev));
+    const Schema out = t->SchemaAfter(SchemaOf(prev));
     return plan_.AddOperator(prev, std::move(t), out);
 }
 
@@ -281,7 +281,7 @@ Result<NodeId> Converter::BuildGroupingSets(NodeId prev, std::vector<ExprNode> g
         }
         expand->projections.push_back(std::move(list));
     }
-    const Schema expanded = exec::ExpandSchema(*expand, input);
+    const Schema expanded = expand->SchemaAfter(input);
     TRY(const NodeId cur, plan_.AddOperator(prev, std::move(expand), expanded));
 
     // group by keys ++ id ++ GROUPING() values
@@ -388,7 +388,7 @@ Result<NodeId> Converter::BuildWindow(duckdb::LogicalWindow &window) {
         return prev;
     }
 
-    const Schema out = exec::WindowSchema(*t, SchemaOf(prev));
+    const Schema out = t->SchemaAfter(SchemaOf(prev));
     return plan_.AddOperator(prev, std::move(t), out);
 }
 

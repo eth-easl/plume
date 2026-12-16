@@ -43,6 +43,10 @@ void FilterTemplate::Serialize(duckdb::Serializer &s) const {
     s.WriteProperty(101, "filter", filter);
 }
 
+std::string FilterTemplate::ToString(const Schema *s) const {
+    return "FILTER { filter: " + expr::FormatExpr(filter, s) + " }";
+}
+
 //===----------------------------------------------------------------------===//
 // FilterOperator
 //===----------------------------------------------------------------------===//

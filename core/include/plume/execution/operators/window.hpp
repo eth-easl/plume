@@ -19,12 +19,16 @@ enum class WindowFunctionKind : uint8_t {
     DENSE_RANK = 3,
 };
 
+const char *WindowFunctionKindName(WindowFunctionKind k);
+
 // The rows of its partition an aggregate window function aggregates over.
 enum class WindowFrame : uint8_t {
     PARTITION = 0,        // the whole partition
     ROWS_TO_CURRENT = 1,  // ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
     RANGE_TO_CURRENT = 2, // RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW (incl. the row's peers)
 };
+
+const char *WindowFrameName(WindowFrame f);
 
 struct WindowFunctionSpec {
     WindowFunctionKind kind = WindowFunctionKind::AGGREGATE;
@@ -50,6 +54,8 @@ struct WindowTemplate : OperatorTemplate {
 
     bool Equals(const OperatorTemplate &other) const override;
     void Serialize(duckdb::Serializer &s) const override;
+    Schema SchemaAfter(Schema s) const override;
+    std::string ToString(const Schema *s = nullptr) const override;
 };
 
 class WindowOperator : public Operator {
@@ -74,7 +80,5 @@ private:
 
 Result<std::unique_ptr<Operator>> BuildWindowTemplate(std::shared_ptr<WindowTemplate> templ,
     duckdb::vector<duckdb::LogicalType> col_types, memory::Allocator &alloc);
-
-Schema WindowSchema(const WindowTemplate &templ, const Schema &input_schema);
 
 } // namespace plume::exec

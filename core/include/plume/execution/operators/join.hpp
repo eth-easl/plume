@@ -39,6 +39,8 @@ enum class JoinKind : uint8_t {
     RIGHT_ANTI = 9,
 };
 
+const char *JoinKindName(exec::JoinKind k);
+
 struct JoinTemplate : OperatorTemplate {
     std::vector<uint32_t> left_keys;  // key column indices into the left input
     std::vector<uint32_t> right_keys; // key column indices into the right input
@@ -65,6 +67,8 @@ struct JoinTemplate : OperatorTemplate {
 
     bool Equals(const OperatorTemplate &other) const override;
     void Serialize(duckdb::Serializer &s) const override;
+    Schema SchemaAfter(Schema s) const override;
+    std::string ToString(const Schema *s = nullptr) const override;
 };
 
 class JoinOperator : public Operator {
@@ -140,7 +144,5 @@ private:
 
 Result<std::unique_ptr<JoinOperator>> BuildJoinTemplate(std::shared_ptr<JoinTemplate> templ,
     duckdb::vector<duckdb::LogicalType> left_types, memory::Allocator &alloc);
-
-Schema JoinSchema(const JoinTemplate &templ, const Schema &left_schema);
 
 } // namespace plume::exec

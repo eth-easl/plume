@@ -41,6 +41,10 @@ struct OperatorTemplate {
 
     virtual bool Equals(const OperatorTemplate &other) const = 0;
     virtual void Serialize(duckdb::Serializer &s) const = 0;
+
+    virtual Schema SchemaAfter(Schema s) const;
+    virtual std::string ToString(const Schema *s = nullptr) const;
+    
     static std::shared_ptr<OperatorTemplate> DeserializeOperator(OpType type, duckdb::Deserializer &d);
 };
 

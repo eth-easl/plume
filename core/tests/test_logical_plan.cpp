@@ -82,7 +82,7 @@ struct Builder {
         std::vector<AggregateSpec> aggs{{"sum", I64(), {ExprNode::Reference(sum_col, I32())}}};
         auto t = std::make_shared<AggregateTemplate>(std::move(aggs),
                                                      std::vector<ExprNode>{ExprNode::Reference(group_col, I32())});
-        const Schema out = AggregateSchema(*t, plan[input].OutputSchema());
+        const Schema out = t->SchemaAfter(plan[input].OutputSchema());
         const NodeId n = plan.AddOperator(input, std::move(t), out).unwrap();
         plan.SetEstimatedRows(n, 100);
         return Root(n);

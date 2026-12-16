@@ -121,6 +121,9 @@ endif()
 if(PLUME_RECYCLING_ALLOCATOR)
   target_compile_definitions(plume PRIVATE PLUME_RECYCLING_ALLOCATOR)
 endif()
+if(PLUME_COLORED_PRINTS)
+  target_compile_definitions(plume PRIVATE PLUME_COLORED_PRINTS)
+endif()
 
 # Header-only test scaffolding (test_util.hpp), shared by every project's tests.
 add_library(plume_test_support INTERFACE)

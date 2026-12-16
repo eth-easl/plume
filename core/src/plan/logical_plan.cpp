@@ -224,7 +224,7 @@ Result<NodeId> LogicalPlan::AddJoin(NodeId left, NodeId right, std::shared_ptr<e
     const std::vector<ColumnId> right_ids = nodes_[right].ColumnIds();
 
     op->right_schema = nodes_[right].OutputSchema();
-    const Schema schema = exec::JoinSchema(*op, nodes_[left].OutputSchema());
+    const Schema schema = op->SchemaAfter(nodes_[left].OutputSchema());
 
     Node node;
     node.kind = NodeKind::JOIN;

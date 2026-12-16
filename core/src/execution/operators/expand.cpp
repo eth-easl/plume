@@ -11,6 +11,10 @@ using duckdb::DataChunk;
 using duckdb::LogicalType;
 using duckdb::unique_ptr;
 
+//===----------------------------------------------------------------------===//
+// ExpandTemplate
+//===----------------------------------------------------------------------===//
+
 bool ExpandTemplate::Equals(const OperatorTemplate &other) const {
     if (other.type != type) return false;
     auto &o = static_cast<const ExpandTemplate &>(other);
@@ -35,6 +39,27 @@ void ExpandTemplate::Serialize(duckdb::Serializer &s) const {
         list.WriteElement(flat[i]);
     });
 }
+
+Schema ExpandTemplate::SchemaAfter(Schema s) const {
+    Schema out = ProjectionTemplate(projections[0]).SchemaAfter(std::move(s));
+    for (auto &col : out.columns) {
+        col.nullable = true;
+    }
+    return out;
+}
+
+std::string ExpandTemplate::ToString(const Schema *s) const {
+    std::string proj_str = "";
+    for (const auto &p : projections) {
+        if (!proj_str.empty()) proj_str += ", ";
+        proj_str += "[" + expr::FormatExprList(p, s) + "]";
+    }
+    return "EXPAND { projections: [" + proj_str + "] }";
+}
+
+//===----------------------------------------------------------------------===//
+// ExpandOperator
+//===----------------------------------------------------------------------===//
 
 ExpandOperator::ExpandOperator(std::vector<duckdb::vector<unique_ptr<duckdb::Expression>>> expressions,
         duckdb::vector<LogicalType> output_types, memory::Allocator &alloc)
@@ -67,6 +92,10 @@ Result<void> ExpandOperator::Finish() {
     return next_->Finish();
 }
 
+//===----------------------------------------------------------------------===//
+// Build / schema
+//===----------------------------------------------------------------------===//
+
 Result<std::unique_ptr<Operator>> BuildExpandTemplate(std::shared_ptr<ExpandTemplate> templ, memory::Allocator &alloc) {
     if (templ->projections.empty()) {
         return Error("Plume: EXPAND without projections", ErrorKind::InvalidInput);
@@ -90,14 +119,6 @@ Result<std::unique_ptr<Operator>> BuildExpandTemplate(std::shared_ptr<ExpandTemp
         exprs.push_back(std::move(built_list));
     }
     return std::unique_ptr<Operator>(std::make_unique<ExpandOperator>(std::move(exprs), std::move(out_types), alloc));
-}
-
-Schema ExpandSchema(const ExpandTemplate &templ, const Schema &input_schema) {
-    Schema out = ProjectionSchema(templ.projections[0], input_schema);
-    for (auto &col : out.columns) {
-        col.nullable = true;
-    }
-    return out;
 }
 
 } // namespace plume::exec

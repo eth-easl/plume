@@ -20,6 +20,7 @@ struct SortKey {
     bool Equals(const SortKey &other) const;
     void Serialize(duckdb::Serializer &s) const;
     static SortKey Deserialize(duckdb::Deserializer &d);
+    std::string ToString(const Schema *s = nullptr) const;
 };
 
 struct SortTemplate : OperatorTemplate {
@@ -31,6 +32,7 @@ struct SortTemplate : OperatorTemplate {
 
     bool Equals(const OperatorTemplate &other) const override;
     void Serialize(duckdb::Serializer &s) const override;
+    std::string ToString(const Schema *s = nullptr) const override;
 };
 
 class SortOperator : public Operator {

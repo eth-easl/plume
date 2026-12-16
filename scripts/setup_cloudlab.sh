@@ -19,7 +19,7 @@ readonly openssl_version="3.5.9"
 if [ ! -d "$install_dir" ]; then
     mkdir $install_dir
 fi
-mkdir -p "$install_dir/bin" "$install_dir/include" "$install_dir/lib"
+mkdir -p "$install_dir/bin" "$install_dir/include" "$install_dir/lib" "$install_dir/share"
 add_to_bashrc "export PATH=\"$install_dir/bin:\$PATH\""
 add_to_bashrc "export LD_LIBRARY_PATH=\"$install_dir/lib:\${LD_LIBRARY_PATH:-}\""
 add_to_bashrc "export PKG_CONFIG_PATH=\"$install_dir/lib/pkgconfig:\${PKG_CONFIG_PATH:-}\""
