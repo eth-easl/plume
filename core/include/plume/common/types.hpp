@@ -13,6 +13,11 @@ class Deserializer;
 
 namespace plume {
 
+// A row count that is not known.
+constexpr uint64_t kUndefinedRows = UINT64_MAX;
+// A bytes count that is not known.
+constexpr uint64_t kUndefinedBytes = UINT64_MAX;
+
 enum class TypeId : uint8_t {
     BOOLEAN = 0,
     INT32 = 1,
@@ -28,6 +33,8 @@ enum class TypeId : uint8_t {
     INT16 = 11,   // SMALLINT
 };
 
+const char *TypeIdName(TypeId id);
+
 struct ColumnType {
     TypeId id = TypeId::INT32;
     uint8_t decimal_width = 0; // DECIMAL only
@@ -39,6 +46,7 @@ struct ColumnType {
 
     void Serialize(duckdb::Serializer &s) const;
     static ColumnType Deserialize(duckdb::Deserializer &d);
+    std::string ToString() const;
 };
 
 struct Column {
@@ -58,6 +66,7 @@ struct Schema {
     bool Equals(const Schema &other) const;
     void Serialize(duckdb::Serializer &s) const;
     static Schema Deserialize(duckdb::Deserializer &d);
+    std::string ToString() const;
 };
 
 duckdb::LogicalType ToLogicalType(const ColumnType &type);

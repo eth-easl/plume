@@ -34,7 +34,7 @@ inline plume::Result<std::vector<SplitBlock>> SplitOutput(const plume::exec::Out
                                                           size_t max_bytes = plume::exec::kOutputMaxBytes) {
     using namespace plume;
     std::vector<SplitBlock> out;
-    exec::OutputEmit emit = [&](const std::string &, size_t, DataBuffer buffer, size_t key) {
+    exec::OutputEmit emit = [&](const std::string &, size_t, DataBuffer buffer, size_t key, uint64_t) {
         out.push_back({static_cast<uint32_t>(key), std::move(buffer)});
     };
     const uint32_t n = split.partitions == 0 ? 1 : split.partitions;
@@ -46,8 +46,7 @@ inline plume::Result<std::vector<SplitBlock>> SplitOutput(const plume::exec::Out
     for (auto &c : schema.columns) {
         types.push_back(ToLogicalType(c.type));
     }
-    // Push a zero-copy reference of each borrowed chunk so `chunks` is not consumed
-    // (the operator retains the reference until the partition flushes).
+    // Push a zero-copy reference of each borrowed chunk so `chunks` is not consumed.
     for (auto &c : chunks) {
         if (!c || c->size() == 0) {
             continue;

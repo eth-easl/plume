@@ -45,7 +45,9 @@ class Runner {
 
         // Checksums to check responses for correctness if set.
         std::optional<ChecksumEntry> expected_checksum;
+
         size_t checksum_failures = 0;
+        size_t successes = 0;
     };
 
     Result<size_t> BuildInvocation(const std::string &key, const std::string &query_file, 

@@ -9,7 +9,6 @@ namespace plume::exec {
 using duckdb::DataChunk;
 using duckdb::idx_t;
 using duckdb::LogicalType;
-using duckdb::SelectionVector;
 
 //===----------------------------------------------------------------------===//
 // LimitTemplate
@@ -25,6 +24,12 @@ void LimitTemplate::Serialize(duckdb::Serializer &s) const {
     s.WriteProperty(101, "has_limit", has_limit);
     s.WriteProperty(102, "limit", limit);
     s.WriteProperty(103, "offset", offset);
+}
+
+std::string LimitTemplate::ToString(const Schema *s) const {
+    const std::string has_limit_str = has_limit ? "true" : "false";
+    return "LIMIT { has_limit: " + has_limit_str + ", limit: " + std::to_string(limit) + 
+           ", offset: " + std::to_string(offset) + "}";
 }
 
 //===----------------------------------------------------------------------===//

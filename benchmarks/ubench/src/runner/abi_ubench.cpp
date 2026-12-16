@@ -89,7 +89,7 @@ Result<InputItem> GetInputItem(size_t set_idx, size_t item_idx) {
                      item.key};
 }
 
-void AddOutput(const std::string &ident, size_t set_idx, DataBuffer buffer, size_t key) {
+void AddOutput(const std::string &ident, size_t set_idx, DataBuffer buffer, size_t key, uint64_t /*rows*/) {
     t_io.outputs.push_back(plume::ubench::rt::CapturedOutput{ident, set_idx, key, std::move(buffer)});
 }
 

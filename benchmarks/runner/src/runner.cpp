@@ -148,7 +148,7 @@ Result<size_t> Runner::BuildInvocation(const std::string &key, const std::string
 
     auto start = std::chrono::steady_clock::now();
     TRY(auto compiled,
-        parser::CompileQuery(con_, *catalog_, sql, key, config_.converter_config, config_.fetcher_threads));
+        parser::CompileQuery(con_, *catalog_, sql, key, config_.planner_config, config_.fetcher_threads));
     TRY(auto body, dandelion::InvocationBody(compiled.composition, /*is_registered=*/false));
 
     auto now = std::chrono::steady_clock::now();
@@ -206,6 +206,7 @@ Result<void> Runner::HandleResponse(size_t idx, const cpr::Response &resp, std::
         }
     }
 
+    inv.successes++;
     inv.latencies_ms.push_back(static_cast<int64_t>(resp.elapsed * 1000.0));
     if (traces_) {
         auto status = traces_->AddTrace(inv.name, trace);
@@ -478,25 +479,34 @@ void Runner::StartNextRun() {
 Result<void> Runner::ExportResults() {
     // Console summary (always shown).
     LogInfo("\n=== summary ===");
-    std::cout << "query\tplanning_ms\truns\tmin_ms\tmean_ms\tmax_ms";
-    if (checksum_file_) {
-        std::cout << "\tchecksum_ok";
-    }
-    std::cout << "\n";
+    std::cout << "query\tplanning_ms\tmin_ms\tmean_ms\tmax_ms";
+    std::cout << "\texec_fail\tchecksum_fail\tsuccess\n";
     for (const auto &inv : invocations_) {
-        std::cout << inv.name << "\t" << inv.planning_ms << "\t" << inv.latencies_ms.size();
+        std::cout << inv.name << '\t' << inv.planning_ms;
         if (!inv.latencies_ms.empty()) {
             int64_t mn = *std::min_element(inv.latencies_ms.begin(), inv.latencies_ms.end());
             int64_t mx = *std::max_element(inv.latencies_ms.begin(), inv.latencies_ms.end());
             int64_t sum = std::accumulate(inv.latencies_ms.begin(), inv.latencies_ms.end(), int64_t{0});
-            std::cout << "\t" << mn << "\t" << (sum / static_cast<int64_t>(inv.latencies_ms.size())) << "\t" << mx;
+            std::cout << '\t' << mn << '\t' << (sum / static_cast<int64_t>(inv.latencies_ms.size())) << '\t' << mx;
         } else {
             std::cout << "\t-\t-\t-";
         }
-        if (checksum_file_) {
-            std::cout << "\t" << (inv.num_invocations - inv.checksum_failures) << "/" << inv.num_invocations;
+        
+        const size_t exec_failures = inv.num_invocations - inv.checksum_failures - inv.successes;
+        std::cout << '\t';
+        if (exec_failures) {
+            std::cout << exec_failures;
+        } else {
+            std::cout << '-';
         }
-        std::cout << "\n";
+        
+        std::cout << '\t';
+        if (inv.expected_checksum) {
+            std::cout << inv.checksum_failures;
+        } else {
+            std::cout << '-';
+        }
+        std::cout << '\t' << inv.successes << '\n';
 
         // Multiple runs (e.g. a throughput rps sweep) -> break the min/mean/max
         // down per run instead of only reporting the pooled figures above.
@@ -504,7 +514,7 @@ Result<void> Runner::ExportResults() {
             size_t start = 0;
             for (size_t r = 0; r <= inv.run_starts.size(); r++) {
                 size_t end = (r < inv.run_starts.size()) ? inv.run_starts[r] : inv.latencies_ms.size();
-                std::cout << "  run " << r << "\t\t" << (end - start);
+                std::cout << "  run " << r << '\t';
                 if (end > start) {
                     int64_t mn = *std::min_element(inv.latencies_ms.begin() + start, inv.latencies_ms.begin() + end);
                     int64_t mx = *std::max_element(inv.latencies_ms.begin() + start, inv.latencies_ms.begin() + end);
@@ -513,7 +523,8 @@ Result<void> Runner::ExportResults() {
                 } else {
                     std::cout << "\t-\t-\t-";
                 }
-                std::cout << "\n";
+                // The run's successful invocations, under the success column.
+                std::cout << "\t\t\t" << (end - start) << '\n';
                 start = end;
             }
         }

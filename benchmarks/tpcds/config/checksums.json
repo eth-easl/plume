@@ -1,0 +1,1784 @@
+{
+  "q1": {
+    "sf1": {
+      "hashSum": "0xffd76f98330960cb",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x12e3281ef56c6867",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0xd3188cad7fcc4a17",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x01df20fcf4287a65",
+      "rowCount": 100
+    }
+  },
+  "q10": {
+    "sf1": {
+      "hashSum": "0x036ae3f837b4dc8e",
+      "rowCount": 5
+    },
+    "sf10": {
+      "hashSum": "0x9e06d224420b7f3b",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x77b1079356e43e1a",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xa96fe7e39319da10",
+      "rowCount": 100
+    }
+  },
+  "q11": {
+    "sf1": {
+      "hashSum": "0xd1de17b12f3d4cd6",
+      "rowCount": 88
+    },
+    "sf10": {
+      "hashSum": "0xcc3f74f4f6b8a228",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0xf40255eb5e0f17c5",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xcda254cd023674b8",
+      "rowCount": 100
+    }
+  },
+  "q12": {
+    "sf1": {
+      "hashSum": "0xd025650bfd878f01",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x80fae76c03ffddee",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x8c920eb521bbc2a3",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xbcd20c3120f13c9c",
+      "rowCount": 100
+    }
+  },
+  "q13": {
+    "sf1": {
+      "hashSum": "0xc518bb308e01c8b2",
+      "rowCount": 1
+    },
+    "sf10": {
+      "hashSum": "0xd582fa6e94bda5b6",
+      "rowCount": 1
+    },
+    "sf100": {
+      "hashSum": "0x1b0e177d953fc10e",
+      "rowCount": 1
+    },
+    "sf30": {
+      "hashSum": "0x0dd605490332fa18",
+      "rowCount": 1
+    }
+  },
+  "q14": {
+    "sf1": {
+      "hashSum": "0xf83fc843ca47e41f",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x10e32f8018f0d7b7",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x3a79046ad0d4a7b6",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x9c2a1469c1d6af47",
+      "rowCount": 100
+    }
+  },
+  "q15": {
+    "sf1": {
+      "hashSum": "0xd0f47b8b82a01efc",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x084dba8a5c4dce4b",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0xb7e28d566e3564b9",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x1e13da187f827ecc",
+      "rowCount": 100
+    }
+  },
+  "q16": {
+    "sf1": {
+      "hashSum": "0xf550e4f3519db37b",
+      "rowCount": 1
+    },
+    "sf10": {
+      "hashSum": "0xf505dfc8fe385476",
+      "rowCount": 1
+    },
+    "sf100": {
+      "hashSum": "0xf57026f7767f3968",
+      "rowCount": 1
+    },
+    "sf30": {
+      "hashSum": "0xfcbe93f69915e605",
+      "rowCount": 1
+    }
+  },
+  "q17": {
+    "sf1": {
+      "hashSum": "0x4f0108fa5fe0c4ea",
+      "rowCount": 1
+    },
+    "sf10": {
+      "hashSum": "0x0000000000000000",
+      "rowCount": 0
+    },
+    "sf100": {
+      "hashSum": "0x3944fc1362ea246b",
+      "rowCount": 37
+    },
+    "sf30": {
+      "hashSum": "0xa12418f75709e3d3",
+      "rowCount": 94
+    }
+  },
+  "q18": {
+    "sf1": {
+      "hashSum": "0x03d531b21fe6a8df",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0xe760aae159bc7257",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x93f1127bd29478b2",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xfac3437ca80dff36",
+      "rowCount": 100
+    }
+  },
+  "q19": {
+    "sf1": {
+      "hashSum": "0x3c1f80eee44c3467",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x083387cbd13ef83c",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x6266d76382b5a4f5",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x047f94a6beeec354",
+      "rowCount": 100
+    }
+  },
+  "q2": {
+    "sf1": {
+      "hashSum": "0x1294701196be2eb8",
+      "rowCount": 2513
+    },
+    "sf10": {
+      "hashSum": "0x6cf7e789ee5c3340",
+      "rowCount": 2513
+    },
+    "sf100": {
+      "hashSum": "0xbcb038d3112f13f7",
+      "rowCount": 2513
+    },
+    "sf30": {
+      "hashSum": "0xa9bf6664ebd44d68",
+      "rowCount": 2513
+    }
+  },
+  "q20": {
+    "sf1": {
+      "hashSum": "0x84f289e726780704",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x2b7eddbd3c0b2833",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0xc8a007333aadb17c",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x8d9d223234917a84",
+      "rowCount": 100
+    }
+  },
+  "q21": {
+    "sf1": {
+      "hashSum": "0x62b3fc9cdf154bb7",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x31268dea54f78fd7",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0xa5fa89afd48415e6",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xb559eb7952ee38b0",
+      "rowCount": 100
+    }
+  },
+  "q22": {
+    "sf1": {
+      "hashSum": "0xc88879f8f5b74334",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0xb4b978dd202bdf29",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x0427d3ba9378d213",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xa2aa1b16c060501f",
+      "rowCount": 100
+    }
+  },
+  "q23": {
+    "sf1": {
+      "hashSum": "0x79eddf3b26a34c38",
+      "rowCount": 4
+    },
+    "sf10": {
+      "hashSum": "0x36495d9285e4e3ad",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x3ab1bda61cfa5a66",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xe5ddae4e93606f43",
+      "rowCount": 100
+    }
+  },
+  "q24": {
+    "sf1": {
+      "hashSum": "0x3824b96e6197355c",
+      "rowCount": 3
+    },
+    "sf10": {
+      "hashSum": "0x6b4b9c171638182a",
+      "rowCount": 7
+    },
+    "sf100": {
+      "hashSum": "0x4843ce03853a6f86",
+      "rowCount": 40
+    },
+    "sf30": {
+      "hashSum": "0xceaee8e42e41b0dc",
+      "rowCount": 12
+    }
+  },
+  "q25": {
+    "sf1": {
+      "hashSum": "0x48ed69b066d25d6e",
+      "rowCount": 1
+    },
+    "sf10": {
+      "hashSum": "0xd8c6e84c47b0c359",
+      "rowCount": 1
+    },
+    "sf100": {
+      "hashSum": "0x858a818e2de0c90b",
+      "rowCount": 14
+    },
+    "sf30": {
+      "hashSum": "0x778d11031ffa8759",
+      "rowCount": 30
+    }
+  },
+  "q26": {
+    "sf1": {
+      "hashSum": "0xe05ed2dcb9eb418a",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x815a1c6942603c6b",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0xcaa61de4a8ed62a7",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x3c78c1aeb5c3a0c5",
+      "rowCount": 100
+    }
+  },
+  "q27": {
+    "sf1": {
+      "hashSum": "0xc14925d6db817c03",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0xc36ef88a149d7e75",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x40b7276fc035f0bf",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xa55fd69ff19dd403",
+      "rowCount": 100
+    }
+  },
+  "q28": {
+    "sf1": {
+      "hashSum": "0x02e6639f573b8b2f",
+      "rowCount": 1
+    },
+    "sf10": {
+      "hashSum": "0x5bc5a63bf8c544ac",
+      "rowCount": 1
+    },
+    "sf100": {
+      "hashSum": "0xabb6d1f8c032e256",
+      "rowCount": 1
+    },
+    "sf30": {
+      "hashSum": "0xb867308927ee7cff",
+      "rowCount": 1
+    }
+  },
+  "q29": {
+    "sf1": {
+      "hashSum": "0xb2c536e39f04b47a",
+      "rowCount": 1
+    },
+    "sf10": {
+      "hashSum": "0x37368f1ecd60f8c0",
+      "rowCount": 3
+    },
+    "sf100": {
+      "hashSum": "0xd53c745cc6a32294",
+      "rowCount": 62
+    },
+    "sf30": {
+      "hashSum": "0xdc857cdf991e2cbe",
+      "rowCount": 100
+    }
+  },
+  "q3": {
+    "sf1": {
+      "hashSum": "0x190e0327c2394109",
+      "rowCount": 89
+    },
+    "sf10": {
+      "hashSum": "0x9352c4178b56e5d7",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x6e90ebb0e6bbfdaf",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x08f5439105bd229e",
+      "rowCount": 100
+    }
+  },
+  "q30": {
+    "sf1": {
+      "hashSum": "0xf27775b4083a03cb",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x35f31cd9a7a1c5a7",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0xddf1462ff10574eb",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xeca240cf3f8664ba",
+      "rowCount": 100
+    }
+  },
+  "q31": {
+    "sf1": {
+      "hashSum": "0x55254d955f5969b0",
+      "rowCount": 51
+    },
+    "sf10": {
+      "hashSum": "0xca58fe04cbaee587",
+      "rowCount": 288
+    },
+    "sf100": {
+      "hashSum": "0x1d45d2dd4b70caca",
+      "rowCount": 275
+    },
+    "sf30": {
+      "hashSum": "0x78821c160acc8202",
+      "rowCount": 302
+    }
+  },
+  "q32": {
+    "sf1": {
+      "hashSum": "0xad3dfd72ad62de92",
+      "rowCount": 1
+    },
+    "sf10": {
+      "hashSum": "0xda703ea71fc3e5db",
+      "rowCount": 1
+    },
+    "sf100": {
+      "hashSum": "0x93ae4217d4796421",
+      "rowCount": 1
+    },
+    "sf30": {
+      "hashSum": "0xe49a35fc84e0a3ce",
+      "rowCount": 1
+    }
+  },
+  "q33": {
+    "sf1": {
+      "hashSum": "0x6e9d69badfe4743d",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0xc352d91e4f28605b",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x28e56c8fcd9011a2",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x403f87bf44e03bec",
+      "rowCount": 100
+    }
+  },
+  "q34": {
+    "sf1": {
+      "hashSum": "0xaec8ee9ae8037914",
+      "rowCount": 451
+    },
+    "sf10": {
+      "hashSum": "0xcd216db052ecbb62",
+      "rowCount": 1546
+    },
+    "sf100": {
+      "hashSum": "0x1f558a0e4f19b7aa",
+      "rowCount": 5774
+    },
+    "sf30": {
+      "hashSum": "0xeb9360a66750b2c5",
+      "rowCount": 7833
+    }
+  },
+  "q35": {
+    "sf1": {
+      "hashSum": "0x63294874e14cbb6a",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0xc1bc52c18a6823e5",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x3fd710d4a7dfe149",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xac4811c8832dee83",
+      "rowCount": 100
+    }
+  },
+  "q36": {
+    "sf1": {
+      "hashSum": "0xec2d9479da01d4b2",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x2e990e531b3c30df",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x74d0d5cc94c38dde",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xb95e07259305a200",
+      "rowCount": 100
+    }
+  },
+  "q37": {
+    "sf1": {
+      "hashSum": "0xe41d0ee8498aaba7",
+      "rowCount": 1
+    },
+    "sf10": {
+      "hashSum": "0xef6cde9e5571a71a",
+      "rowCount": 2
+    },
+    "sf100": {
+      "hashSum": "0xa26b36385e16403b",
+      "rowCount": 3
+    },
+    "sf30": {
+      "hashSum": "0xe41d0ee8498aaba7",
+      "rowCount": 1
+    }
+  },
+  "q38": {
+    "sf1": {
+      "hashSum": "0x03d65f518683bf88",
+      "rowCount": 1
+    },
+    "sf10": {
+      "hashSum": "0xa4a87a5cd79892e1",
+      "rowCount": 1
+    },
+    "sf100": {
+      "hashSum": "0xcc900011e7303355",
+      "rowCount": 1
+    },
+    "sf30": {
+      "hashSum": "0x064d29933377eeb7",
+      "rowCount": 1
+    }
+  },
+  "q39": {
+    "sf1": {
+      "hashSum": "0xbad27c8ebf447ba3",
+      "rowCount": 243
+    },
+    "sf10": {
+      "hashSum": "0x244faa72d33b84a9",
+      "rowCount": 2433
+    },
+    "sf100": {
+      "hashSum": "0xb4fff54a33e34b24",
+      "rowCount": 7367
+    },
+    "sf30": {
+      "hashSum": "0x00c5efb8132337f9",
+      "rowCount": 563
+    }
+  },
+  "q4": {
+    "sf1": {
+      "hashSum": "0xbe1689d6e615b35a",
+      "rowCount": 8
+    },
+    "sf10": {
+      "hashSum": "0xbd9dfe6e2c9b4089",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x048cb841d88f1e22",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xaf8fe8459196db2f",
+      "rowCount": 100
+    }
+  },
+  "q40": {
+    "sf1": {
+      "hashSum": "0xf6704dffcb86c5b0",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x74d14b17d2e2b9ee",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x663e540b6200c8e2",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x7caa3086992fdde1",
+      "rowCount": 100
+    }
+  },
+  "q41": {
+    "sf1": {
+      "hashSum": "0xcfcb3adc4fca9f1c",
+      "rowCount": 4
+    },
+    "sf10": {
+      "hashSum": "0xff9dec21ff831e16",
+      "rowCount": 41
+    },
+    "sf100": {
+      "hashSum": "0x8a9b33622f0453e1",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x39716f1e7838422d",
+      "rowCount": 5
+    }
+  },
+  "q42": {
+    "sf1": {
+      "hashSum": "0x5e06eb1ec57f182e",
+      "rowCount": 10
+    },
+    "sf10": {
+      "hashSum": "0xbff427946af1985c",
+      "rowCount": 11
+    },
+    "sf100": {
+      "hashSum": "0xa58ee3122a645d0a",
+      "rowCount": 11
+    },
+    "sf30": {
+      "hashSum": "0x7b8b9d9bbdb13fe8",
+      "rowCount": 10
+    }
+  },
+  "q43": {
+    "sf1": {
+      "hashSum": "0x9f26b847bb772575",
+      "rowCount": 6
+    },
+    "sf10": {
+      "hashSum": "0xb2d6f58fba00b80d",
+      "rowCount": 17
+    },
+    "sf100": {
+      "hashSum": "0xb8774490dee4f94a",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xdbc6bfd198115b69",
+      "rowCount": 22
+    }
+  },
+  "q44": {
+    "sf1": {
+      "hashSum": "0x2f6f728ca04204f6",
+      "rowCount": 10
+    },
+    "sf10": {
+      "hashSum": "0x4520a2d91aa4f8e0",
+      "rowCount": 10
+    },
+    "sf100": {
+      "hashSum": "0x3eaa7ccc4182f3da",
+      "rowCount": 10
+    },
+    "sf30": {
+      "hashSum": "0xa2aab0aef861bbfe",
+      "rowCount": 10
+    }
+  },
+  "q45": {
+    "sf1": {
+      "hashSum": "0xdcda2c1da8b3192a",
+      "rowCount": 19
+    },
+    "sf10": {
+      "hashSum": "0xec4687bb27dded8f",
+      "rowCount": 49
+    },
+    "sf100": {
+      "hashSum": "0xa87f41758044e71e",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x9e9ecf46c1d3554f",
+      "rowCount": 100
+    }
+  },
+  "q46": {
+    "sf1": {
+      "hashSum": "0xdc27aae2cce78ee5",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x90e0636ffc26ddc6",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x7d8dbb07622ec134",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x67fa0312570ac51e",
+      "rowCount": 100
+    }
+  },
+  "q47": {
+    "sf1": {
+      "hashSum": "0x11a94064645f48bd",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x838d353c1c719dfb",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0xa3ab4c9d142b3d44",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x4e50757b64927b3a",
+      "rowCount": 100
+    }
+  },
+  "q48": {
+    "sf1": {
+      "hashSum": "0xa6ae74e5d986bbeb",
+      "rowCount": 1
+    },
+    "sf10": {
+      "hashSum": "0x3594388a11b34824",
+      "rowCount": 1
+    },
+    "sf100": {
+      "hashSum": "0xfb0371951c4f03e9",
+      "rowCount": 1
+    },
+    "sf30": {
+      "hashSum": "0xde9d0a6e17b35cb1",
+      "rowCount": 1
+    }
+  },
+  "q49": {
+    "sf1": {
+      "hashSum": "0xea1d117ee0eaf4a2",
+      "rowCount": 32
+    },
+    "sf10": {
+      "hashSum": "0x1430554592c18659",
+      "rowCount": 41
+    },
+    "sf100": {
+      "hashSum": "0x06f630d8f7a19ad5",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x2a76600dd859d8dd",
+      "rowCount": 56
+    }
+  },
+  "q5": {
+    "sf1": {
+      "hashSum": "0x86bc601b4ab49268",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0xc47dfa50f43f9ce8",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x267c062b340a8183",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xe92e3ed9ae7e0fc8",
+      "rowCount": 100
+    }
+  },
+  "q50": {
+    "sf1": {
+      "hashSum": "0x4edeacd11b621c6e",
+      "rowCount": 6
+    },
+    "sf10": {
+      "hashSum": "0x4fa73d4a90c14f4b",
+      "rowCount": 51
+    },
+    "sf100": {
+      "hashSum": "0xeabbfd0fe7ed421f",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x4990eae194836c78",
+      "rowCount": 39
+    }
+  },
+  "q51": {
+    "sf1": {
+      "hashSum": "0x63fe2699fd68644b",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x75e3c4a1c55f8cbc",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x9d565f06bf7a20c7",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x35df8ca526d52a48",
+      "rowCount": 100
+    }
+  },
+  "q52": {
+    "sf1": {
+      "hashSum": "0xf4f7af942f1a139c",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x6b2eeec605d3f227",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x0bca34d4215b65c9",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x04355c2f3126aab1",
+      "rowCount": 100
+    }
+  },
+  "q53": {
+    "sf1": {
+      "hashSum": "0x56f6d06f56bf8aca",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0xc786efa5056b93a3",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0xd6bb518bc312134d",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x069b6364f87dc782",
+      "rowCount": 100
+    }
+  },
+  "q54": {
+    "sf1": {
+      "hashSum": "0x3d72f09f29a05713",
+      "rowCount": 1
+    },
+    "sf10": {
+      "hashSum": "0x521aa899155a7dd8",
+      "rowCount": 1
+    },
+    "sf100": {
+      "hashSum": "0xad844b34796ad67c",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x8042668b5db0a261",
+      "rowCount": 15
+    }
+  },
+  "q55": {
+    "sf1": {
+      "hashSum": "0x8576499f011dcfe0",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0xafd2a35d98a0711b",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x195025eb582d78d0",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x4b7b59057628c8d1",
+      "rowCount": 100
+    }
+  },
+  "q56": {
+    "sf1": {
+      "hashSum": "0xf8a39db229d071a8",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x9bd47b1a609e6bc1",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x08b30e2218ab6115",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x07cbea96e76602d1",
+      "rowCount": 100
+    }
+  },
+  "q57": {
+    "sf1": {
+      "hashSum": "0x2c625136c18eb864",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0xbd4e245d4f4725ae",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x8fed2f6cebfc7e95",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x67ae84e4a2a919dc",
+      "rowCount": 100
+    }
+  },
+  "q58": {
+    "sf1": {
+      "hashSum": "0x174d09c5f3579b14",
+      "rowCount": 3
+    },
+    "sf10": {
+      "hashSum": "0x94016a0013f4ed60",
+      "rowCount": 38
+    },
+    "sf100": {
+      "hashSum": "0x916c3fe4184ab711",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x01c88b065fe9e8d1",
+      "rowCount": 42
+    }
+  },
+  "q59": {
+    "sf1": {
+      "hashSum": "0x29b664f6f9c7fbb3",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0xbd66ca7e73ec82eb",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0xdfdb87a358509d70",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x6a04faf5875fa046",
+      "rowCount": 100
+    }
+  },
+  "q6": {
+    "sf1": {
+      "hashSum": "0x1374c9fa5dba2772",
+      "rowCount": 45
+    },
+    "sf10": {
+      "hashSum": "0x2f9d3d4334eb2f95",
+      "rowCount": 51
+    },
+    "sf100": {
+      "hashSum": "0xcf095a7d2ae2007d",
+      "rowCount": 52
+    },
+    "sf30": {
+      "hashSum": "0xdac24602b71ac859",
+      "rowCount": 52
+    }
+  },
+  "q60": {
+    "sf1": {
+      "hashSum": "0x5f86805e822d055a",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x5b9795750179f61a",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0xe0620d2b03e4710c",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x66afbd52a9cd71e9",
+      "rowCount": 100
+    }
+  },
+  "q61": {
+    "sf1": {
+      "hashSum": "0x2fc4730050d08012",
+      "rowCount": 1
+    },
+    "sf10": {
+      "hashSum": "0x5f7098dc26fa116a",
+      "rowCount": 1
+    },
+    "sf100": {
+      "hashSum": "0x3fea56e70f2f2961",
+      "rowCount": 1
+    },
+    "sf30": {
+      "hashSum": "0x8c1207003bc37d52",
+      "rowCount": 1
+    }
+  },
+  "q62": {
+    "sf1": {
+      "hashSum": "0x8f877bb02be6637c",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x086784bba93fd2f4",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0xdbdc22c88b56e6a7",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xbfd9d4292b43fad4",
+      "rowCount": 100
+    }
+  },
+  "q63": {
+    "sf1": {
+      "hashSum": "0x2733294793e4ee1a",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x8d2df10c67a81bb2",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x5bd70e965473cf48",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xc864338478bc3ccb",
+      "rowCount": 100
+    }
+  },
+  "q64": {
+    "sf1": {
+      "hashSum": "0x88df7a5c6885685f",
+      "rowCount": 10
+    },
+    "sf10": {
+      "hashSum": "0x0a4a54b93bb96715",
+      "rowCount": 33
+    },
+    "sf100": {
+      "hashSum": "0xaf660d90e5537bbc",
+      "rowCount": 466
+    },
+    "sf30": {
+      "hashSum": "0x538e39c9e42d0827",
+      "rowCount": 1313
+    }
+  },
+  "q65": {
+    "sf1": {
+      "hashSum": "0xdb18b30c57c7e81c",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x3db486319b0d27f7",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x2afe6fab0ef5951e",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x5fbca1e19ed8e555",
+      "rowCount": 18
+    }
+  },
+  "q66": {
+    "sf1": {
+      "hashSum": "0x23d515cca130e23c",
+      "rowCount": 5
+    },
+    "sf10": {
+      "hashSum": "0x6dc9b47935944f72",
+      "rowCount": 10
+    },
+    "sf100": {
+      "hashSum": "0xce84fdd1c9b67c76",
+      "rowCount": 15
+    },
+    "sf30": {
+      "hashSum": "0x3a1b15d56bb3c3ae",
+      "rowCount": 6
+    }
+  },
+  "q67": {
+    "sf1": {
+      "hashSum": "0x45ca9e73b1f44a11",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x139a5732177fb216",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x22a15b6a88c91b53",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xbc5b438884729ff8",
+      "rowCount": 100
+    }
+  },
+  "q68": {
+    "sf1": {
+      "hashSum": "0xf3934fdc78c6040f",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0xefd4498041abfe5c",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0xff77d020a8ef62c5",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x4131329e145597ef",
+      "rowCount": 100
+    }
+  },
+  "q69": {
+    "sf1": {
+      "hashSum": "0x2aeabf5635c4581b",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0xb725870c12773726",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0xa5fcdd0b0fd09f19",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x2629d0d6d8947c50",
+      "rowCount": 100
+    }
+  },
+  "q7": {
+    "sf1": {
+      "hashSum": "0x247ff09cd349e19e",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x70a8f89912d0a79c",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x694ed88c4bbcfc06",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x47f7c4d054c240de",
+      "rowCount": 100
+    }
+  },
+  "q70": {
+    "sf1": {
+      "hashSum": "0xa744aaa2e0b43920",
+      "rowCount": 3
+    },
+    "sf10": {
+      "hashSum": "0x3ce88ab81bfecf45",
+      "rowCount": 8
+    },
+    "sf100": {
+      "hashSum": "0xb362c7560c3e1d63",
+      "rowCount": 20
+    },
+    "sf30": {
+      "hashSum": "0xc5f9cef4db6cad4b",
+      "rowCount": 6
+    }
+  },
+  "q71": {
+    "sf1": {
+      "hashSum": "0xab2c1edff8e4ab23",
+      "rowCount": 1018
+    },
+    "sf10": {
+      "hashSum": "0xcee48e00a42dc7b6",
+      "rowCount": 9669
+    },
+    "sf100": {
+      "hashSum": "0xfbf1c7d3f00e01ce",
+      "rowCount": 59606
+    },
+    "sf30": {
+      "hashSum": "0x353c7ff6cd9d6a3b",
+      "rowCount": 23660
+    }
+  },
+  "q72": {
+    "sf1": {
+      "hashSum": "0x680a45aa5233c23e",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0xc833e77eafafb0bd",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x33d82533f9b00bed",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xe07cab98b1c0a476",
+      "rowCount": 100
+    }
+  },
+  "q73": {
+    "sf1": {
+      "hashSum": "0x38643f08c8f126c5",
+      "rowCount": 5
+    },
+    "sf10": {
+      "hashSum": "0xdb5c57693b85d33f",
+      "rowCount": 16
+    },
+    "sf100": {
+      "hashSum": "0x6741e3044d039e85",
+      "rowCount": 111
+    },
+    "sf30": {
+      "hashSum": "0x6b1b8cad3198a333",
+      "rowCount": 93
+    }
+  },
+  "q74": {
+    "sf1": {
+      "hashSum": "0xa683c5f2f72f86f6",
+      "rowCount": 92
+    },
+    "sf10": {
+      "hashSum": "0xadf1700840f1284f",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0xeaddec129307fdf0",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xa00c46c8ae912112",
+      "rowCount": 100
+    }
+  },
+  "q75": {
+    "sf1": {
+      "hashSum": "0xe78083ac460b7f31",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x148a9cd60942ca64",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0xee62a1bcfc6b11e7",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xf97755e3e5f1517f",
+      "rowCount": 10
+    }
+  },
+  "q76": {
+    "sf1": {
+      "hashSum": "0xe5687b911e8e163a",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x24c7fdf6c782b9b3",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x51eb7d4f2e650196",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xc54ff9ed2341e065",
+      "rowCount": 100
+    }
+  },
+  "q77": {
+    "sf1": {
+      "hashSum": "0x420f52391ee3181b",
+      "rowCount": 44
+    },
+    "sf10": {
+      "hashSum": "0x9eca5ea950976c90",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0xbbe2d49a68954a1c",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x4333a755b63b5df7",
+      "rowCount": 100
+    }
+  },
+  "q78": {
+    "sf1": {
+      "hashSum": "0x18572225fbf3e986",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x5af841195f59b0cf",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x8ec1f25ee00ec638",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xa219b1bb3559637d",
+      "rowCount": 100
+    }
+  },
+  "q79": {
+    "sf1": {
+      "hashSum": "0xe7ab8f979c68e664",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x3fc1def2f4c11a24",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x4b9b67892680eb5c",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x9553e59d75c5d0bb",
+      "rowCount": 100
+    }
+  },
+  "q8": {
+    "sf1": {
+      "hashSum": "0x267d7a17d7326b4f",
+      "rowCount": 5
+    },
+    "sf10": {
+      "hashSum": "0x98f84357bce19435",
+      "rowCount": 9
+    },
+    "sf100": {
+      "hashSum": "0x848bc8425aa3abc9",
+      "rowCount": 10
+    },
+    "sf30": {
+      "hashSum": "0x36a71c76594cb88b",
+      "rowCount": 9
+    }
+  },
+  "q80": {
+    "sf1": {
+      "hashSum": "0xc4fd0f068d749840",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x17b6088511f564b8",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0xac5a9154c384c7f9",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xf35ddf2cd0540c2b",
+      "rowCount": 100
+    }
+  },
+  "q81": {
+    "sf1": {
+      "hashSum": "0x85dece38fe26c3f4",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0xf9560c0dbfd79b7e",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0xd8acdb483361b4c4",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x8cb1c94e50acbd09",
+      "rowCount": 100
+    }
+  },
+  "q82": {
+    "sf1": {
+      "hashSum": "0x7da7a11ef6c3a026",
+      "rowCount": 2
+    },
+    "sf10": {
+      "hashSum": "0x7161818c2ba2e41e",
+      "rowCount": 6
+    },
+    "sf100": {
+      "hashSum": "0x48c406065aeff4f3",
+      "rowCount": 14
+    },
+    "sf30": {
+      "hashSum": "0x7da7a11ef6c3a026",
+      "rowCount": 2
+    }
+  },
+  "q83": {
+    "sf1": {
+      "hashSum": "0x280bc941ec8cc180",
+      "rowCount": 21
+    },
+    "sf10": {
+      "hashSum": "0x78f5f951c603b400",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0xc6e96f887f5feee9",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xff7ed40ed4b022ec",
+      "rowCount": 100
+    }
+  },
+  "q84": {
+    "sf1": {
+      "hashSum": "0x35e28aed4d4376ce",
+      "rowCount": 25
+    },
+    "sf10": {
+      "hashSum": "0x7e783549f6c88fb5",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x7265cb1c3d678e9c",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x1503aa31bc8e2506",
+      "rowCount": 100
+    }
+  },
+  "q85": {
+    "sf1": {
+      "hashSum": "0x2576de2907eb5cc0",
+      "rowCount": 6
+    },
+    "sf10": {
+      "hashSum": "0x4fecc9ca016f1061",
+      "rowCount": 19
+    },
+    "sf100": {
+      "hashSum": "0x76dc860e7904148f",
+      "rowCount": 62
+    },
+    "sf30": {
+      "hashSum": "0x0e64ace6e829439c",
+      "rowCount": 38
+    }
+  },
+  "q86": {
+    "sf1": {
+      "hashSum": "0x600dfc5fd56d053f",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x8ff4b8e62ec002ea",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0xea58d643f967279d",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x549dee138c31c23d",
+      "rowCount": 100
+    }
+  },
+  "q87": {
+    "sf1": {
+      "hashSum": "0x869a4c628bcc129a",
+      "rowCount": 1
+    },
+    "sf10": {
+      "hashSum": "0x5548987c56059557",
+      "rowCount": 1
+    },
+    "sf100": {
+      "hashSum": "0x24f2b93f2ded6b02",
+      "rowCount": 1
+    },
+    "sf30": {
+      "hashSum": "0x5ec9e5d34702ec28",
+      "rowCount": 1
+    }
+  },
+  "q88": {
+    "sf1": {
+      "hashSum": "0xb075f4a57e9b2acc",
+      "rowCount": 1
+    },
+    "sf10": {
+      "hashSum": "0xaef36b06065f5ed4",
+      "rowCount": 1
+    },
+    "sf100": {
+      "hashSum": "0x73b07b696d46ec2a",
+      "rowCount": 1
+    },
+    "sf30": {
+      "hashSum": "0xa32d5eea6ee3d23d",
+      "rowCount": 1
+    }
+  },
+  "q89": {
+    "sf1": {
+      "hashSum": "0x4bdffc5c7842b503",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x21f04dd6f70961aa",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x1592d8a7ca1aed2f",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0x31c7e573299d8786",
+      "rowCount": 100
+    }
+  },
+  "q9": {
+    "sf1": {
+      "hashSum": "0x72003e72e1cd2df6",
+      "rowCount": 1
+    },
+    "sf10": {
+      "hashSum": "0x3ad221b517da862c",
+      "rowCount": 1
+    },
+    "sf100": {
+      "hashSum": "0xb0745190abf01bf1",
+      "rowCount": 1
+    },
+    "sf30": {
+      "hashSum": "0x944d6095dd529630",
+      "rowCount": 1
+    }
+  },
+  "q90": {
+    "sf1": {
+      "hashSum": "0xf30ce0473108f514",
+      "rowCount": 1
+    },
+    "sf10": {
+      "hashSum": "0x897742453dcd17f2",
+      "rowCount": 1
+    },
+    "sf100": {
+      "hashSum": "0xa69e48fc0ef89812",
+      "rowCount": 1
+    },
+    "sf30": {
+      "hashSum": "0xaffcceba8b3d498d",
+      "rowCount": 1
+    }
+  },
+  "q91": {
+    "sf1": {
+      "hashSum": "0x70b5a435550dfac9",
+      "rowCount": 1
+    },
+    "sf10": {
+      "hashSum": "0x53c7edab35b69bc3",
+      "rowCount": 16
+    },
+    "sf100": {
+      "hashSum": "0x0ee852f554581f43",
+      "rowCount": 30
+    },
+    "sf30": {
+      "hashSum": "0xa5794d3101d1cc94",
+      "rowCount": 6
+    }
+  },
+  "q92": {
+    "sf1": {
+      "hashSum": "0xafad5dd3fcf040f9",
+      "rowCount": 1
+    },
+    "sf10": {
+      "hashSum": "0xf3ef430faaeb81fe",
+      "rowCount": 1
+    },
+    "sf100": {
+      "hashSum": "0x3152b15cf7bd19d7",
+      "rowCount": 1
+    },
+    "sf30": {
+      "hashSum": "0xc3168a1e12af8550",
+      "rowCount": 1
+    }
+  },
+  "q93": {
+    "sf1": {
+      "hashSum": "0x01e7731b2e5b5f12",
+      "rowCount": 100
+    },
+    "sf10": {
+      "hashSum": "0x321a650edf632b73",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x62572504bf4f0e97",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xb6eaa22f592f9bf1",
+      "rowCount": 100
+    }
+  },
+  "q94": {
+    "sf1": {
+      "hashSum": "0x358e85b346d90c03",
+      "rowCount": 1
+    },
+    "sf10": {
+      "hashSum": "0x5a342f0f28070a5a",
+      "rowCount": 1
+    },
+    "sf100": {
+      "hashSum": "0x826b15585c210c2e",
+      "rowCount": 1
+    },
+    "sf30": {
+      "hashSum": "0x49146f71053d573e",
+      "rowCount": 1
+    }
+  },
+  "q95": {
+    "sf1": {
+      "hashSum": "0x580fd8b46dfe5374",
+      "rowCount": 1
+    },
+    "sf10": {
+      "hashSum": "0x43a9f752013f53c0",
+      "rowCount": 1
+    },
+    "sf100": {
+      "hashSum": "0xa4f654b92abf7d5f",
+      "rowCount": 1
+    },
+    "sf30": {
+      "hashSum": "0xd06cb39210acc837",
+      "rowCount": 1
+    }
+  },
+  "q96": {
+    "sf1": {
+      "hashSum": "0xdd2052c95915c872",
+      "rowCount": 1
+    },
+    "sf10": {
+      "hashSum": "0x41f437cece510c7e",
+      "rowCount": 1
+    },
+    "sf100": {
+      "hashSum": "0x3a69a52b3173cdfe",
+      "rowCount": 1
+    },
+    "sf30": {
+      "hashSum": "0x025115985c6ab716",
+      "rowCount": 1
+    }
+  },
+  "q97": {
+    "sf1": {
+      "hashSum": "0x2cabd343c09bdc6b",
+      "rowCount": 1
+    },
+    "sf10": {
+      "hashSum": "0xc08cdc89a9beffdd",
+      "rowCount": 1
+    },
+    "sf100": {
+      "hashSum": "0x03dd3de65428e235",
+      "rowCount": 1
+    },
+    "sf30": {
+      "hashSum": "0x6ca0be3272acb625",
+      "rowCount": 1
+    }
+  },
+  "q98": {
+    "sf1": {
+      "hashSum": "0x9e6a915915ac0342",
+      "rowCount": 2516
+    },
+    "sf10": {
+      "hashSum": "0xc1794e048270ecf4",
+      "rowCount": 15080
+    },
+    "sf100": {
+      "hashSum": "0xd14ca0d489d35d74",
+      "rowCount": 30579
+    },
+    "sf30": {
+      "hashSum": "0x835128d97078a8c2",
+      "rowCount": 5972
+    }
+  },
+  "q99": {
+    "sf1": {
+      "hashSum": "0xed4e3c4bc2b68f09",
+      "rowCount": 90
+    },
+    "sf10": {
+      "hashSum": "0x8d90af2d28a58ec9",
+      "rowCount": 100
+    },
+    "sf100": {
+      "hashSum": "0x0ea6b8b48da125b7",
+      "rowCount": 100
+    },
+    "sf30": {
+      "hashSum": "0xb01b929f6f156cda",
+      "rowCount": 100
+    }
+  }
+}

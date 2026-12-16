@@ -1,7 +1,7 @@
 #pragma once
 
 #include "plume/common/result.hpp"
-#include "plume/parser/converter.hpp"
+#include "plume/plan/config.hpp"
 
 #include <cstdint>
 #include <string>
@@ -61,7 +61,7 @@ struct BenchmarkConfig {
     std::string checksum_path;
 
     // Plume configuration.
-    parser::ConverterConfig converter_config;
+    plan::PlannerConfig planner_config;
     size_t fetcher_threads = 10; // remote-source resolver worker pool size
 
     Type type = Type::kSingle;

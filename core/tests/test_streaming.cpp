@@ -57,7 +57,9 @@ std::unique_ptr<DataChunk> MakeChunk(Allocator &alloc, const std::vector<int32_t
 // and return the emitted blocks (self-freeing DataBuffers).
 std::vector<DataBuffer> StreamToBlocks(Executor &exec, const PipelineTemplate &desc, ChunkList chunks) {
     std::vector<DataBuffer> out;
-    OutputEmit emit = [&](const std::string &, size_t, DataBuffer buf, size_t) { out.push_back(std::move(buf)); };
+    OutputEmit emit = [&](const std::string &, size_t, DataBuffer buf, size_t, uint64_t) {
+        out.push_back(std::move(buf));
+    };
     exec.Build(desc, emit).unwrap();
     for (auto &c : chunks) {
         CHECK(exec.Push(std::move(c)).is_ok());

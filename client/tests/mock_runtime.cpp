@@ -5,6 +5,7 @@
 #include "plume/catalog/parquet.hpp"
 #include "plume/common/serial.hpp"
 #include "plume/csv/csv.hpp"
+#include "plume/dandelion/composition.hpp"
 #include "plume/execution/pipeline.hpp"
 #include "plume/functions/csv.hpp"
 #include "plume/functions/dynamic_filter.hpp"
@@ -12,6 +13,7 @@
 #include "plume/functions/stage.hpp"
 #include "plume/memory/adapter.hpp"
 #include "plume/memory/allocator.hpp"
+#include "plume/memory/block.hpp"
 #include "plume/parquet/parquet.hpp"
 
 #include "duckdb/common/exception.hpp"
@@ -25,14 +27,13 @@
 
 namespace plume::client {
 
-using catalog::BuildCSVStageInputs;
 using catalog::BuildParquetStageInputs;
 using catalog::DataSourceType;
 using catalog::RemoteCSVDataSource;
 using catalog::RemoteParquetDataSource;
-using parser::LeafStage;
-using parser::PhysicalPlan;
-using parser::Stage;
+using plan::LeafStage;
+using plan::PhysicalPlan;
+using plan::Stage;
 
 namespace {
 
@@ -124,6 +125,16 @@ BlockSet PartitionOf(const PartitionedBlocks &parts, uint32_t p) {
     return it == parts.end() ? BlockSet{} : it->second;
 }
 
+// Whether a producer emitted no item at all.
+bool IsEmpty(const PartitionedBlocks &parts) {
+    for (const auto &[p, blocks] : parts) {
+        if (!blocks.empty()) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 BlockSet MockRuntime::MaterializeTable(const LeafStage &stage) {
@@ -139,7 +150,7 @@ BlockSet MockRuntime::MaterializeTable(const LeafStage &stage) {
         }
         select += Quote(schema.columns[i].name);
     }
-    const std::string &table = stage.data_source->name;
+    const std::string &table = stage.scan->source->name;
     select += " FROM " + Quote(table);
 
     auto result = con_.Query(select);
@@ -253,12 +264,12 @@ uint32_t MockRuntime::ProducerPartitions(size_t stage_idx) const {
 PartitionedBlocks MockRuntime::RunStage(const Stage &stage) {
     if (stage.IsLeaf()) {
         const auto &leaf = static_cast<const LeafStage &>(stage);
-        switch (leaf.data_source->type) {
-        case DataSourceType::REMOTE_CSV:
+        switch (leaf.scan->source->type) {
+        case plan::SourceType::REMOTE_CSV:
             return RunCsvStage(leaf);
-        case DataSourceType::REMOTE_PARQUET:
+        case plan::SourceType::REMOTE_PARQUET:
             return RunParquetStage(leaf);
-        case DataSourceType::LOCAL_TABLE:
+        case plan::SourceType::LOCAL_TABLE:
             break; // handled by RunBlockStage below
         }
     }
@@ -305,7 +316,37 @@ PartitionedBlocks MockRuntime::RunBlockStage(const Stage &stage) {
         const auto &leaf = static_cast<const LeafStage &>(stage);
         auto it = provided_table_blocks_.find(stage.idx);
         BlockSet table = (it != provided_table_blocks_.end()) ? it->second : MaterializeTable(leaf);
+        if (table.empty() && !stage.RunsOnEmptyInput(0)) {
+            return out; // like Dandelion: no item in a non-optional input -> no invocation
+        }
         MergeInto(out, InvokeBlockStage(stage, table, {}));
+        return out;
+    }
+
+    if (stage.IsUnion()) {
+        // `keyed {in_0, in_1, ...}`: one invocation per partition over every input's blocks.
+        const uint32_t parts = ProducerPartitions(stage.input_stages.at(0));
+        bool all_empty = true;
+        for (size_t src : stage.input_stages) {
+            all_empty = all_empty && IsEmpty(stage_outputs_.at(src));
+        }
+        if (all_empty) {
+            if (stage.RunsOnEmptyInput(0)) {
+                MergeInto(out, InvokeBlockStage(stage, {}, {}));
+            }
+            return out;
+        }
+        for (uint32_t p = 0; p < parts; p++) {
+            BlockSet in;
+            for (size_t src : stage.input_stages) {
+                BlockSet part = PartitionOf(stage_outputs_.at(src), p);
+                in.insert(in.end(), part.begin(), part.end());
+            }
+            if (in.empty()) {
+                continue;
+            }
+            MergeInto(out, InvokeBlockStage(stage, in, {}));
+        }
         return out;
     }
 
@@ -316,12 +357,21 @@ PartitionedBlocks MockRuntime::RunBlockStage(const Stage &stage) {
     const bool right_broadcast =
         stage.LeadsWithJoin() && ProducerPartitions(stage.input_stages.at(1)) <= 1;
 
+    // Like Dandelion: an input without any item stops the stage unless it is bound `optional`
+    // (Stage::RunsOnEmptyInput); with every input empty an optional stage runs once.
+    const bool left_empty = IsEmpty(lprod);
+    const bool right_empty = rprod && IsEmpty(*rprod);
+    if ((left_empty && !stage.RunsOnEmptyInput(0)) || (right_empty && !stage.RunsOnEmptyInput(1))) {
+        return out;
+    }
+    if (left_empty && (!rprod || right_empty)) {
+        MergeInto(out, InvokeBlockStage(stage, {}, {}));
+        return out;
+    }
     for (uint32_t p = 0; p < parts; p++) {
         BlockSet left = PartitionOf(lprod, p);
         BlockSet right = rprod ? PartitionOf(*rprod, right_broadcast ? 0 : p) : BlockSet{};
-        // Skip empty partitions only when fanned out: a single-partition stage must
-        // still invoke once so a global aggregate over empty input emits its row.
-        if (parts > 1 && left.empty() && right.empty()) {
+        if (left.empty() && right.empty()) {
             continue;
         }
         MergeInto(out, InvokeBlockStage(stage, left, right));
@@ -353,8 +403,7 @@ std::vector<uint8_t> MockRuntime::ResolveRequest(const uint8_t *data, size_t siz
 // the stage pipeline, so its output IS the stage output (partitioned per the stage's
 // OutputSplit).
 PartitionedBlocks MockRuntime::RunCsvStage(const LeafStage &stage) {
-    auto src = std::static_pointer_cast<RemoteCSVDataSource>(stage.data_source);
-    auto inputs = BuildCSVStageInputs(*src, *stage.projection, stage.source_splits).unwrap();
+    auto inputs = dandelion::BuildCSVStageInputs(*stage.scan->source, *stage.scan->projection, stage.source_splits).unwrap();
 
     auto blob = plume::SerializePipeline(stage.pipeline);
     mock::Reset();
@@ -386,9 +435,9 @@ PartitionedBlocks MockRuntime::RunCsvStage(const LeafStage &stage) {
 // url`). Each request is resolved from the local file, then pq_stage decodes + runs the pipeline,
 // evaluating every dynamic filter the stage consumes on the rows.
 PartitionedBlocks MockRuntime::RunParquetStage(const LeafStage &stage) {
-    auto src = std::static_pointer_cast<RemoteParquetDataSource>(stage.data_source);
-    const expr::ExprNode *pushed = stage.pushed_filter.get();
-    const std::vector<uint32_t> projection = stage.projection ? *stage.projection : std::vector<uint32_t>{};
+    auto src = std::static_pointer_cast<RemoteParquetDataSource>(stage.scan->data_source);
+    const expr::ExprNode *pushed = stage.scan->pushed_filter.get();
+    const std::vector<uint32_t> projection = stage.scan->projection ? *stage.scan->projection : std::vector<uint32_t>{};
 
     dandelion::DataItemVec region_info;
     dandelion::DataItemVec chunk_reqs;
@@ -399,13 +448,17 @@ PartitionedBlocks MockRuntime::RunParquetStage(const LeafStage &stage) {
                 prune_filters.push_back({in.filter_id, in.file_column});
             }
         }
-        auto inputs = catalog::BuildParquetPrepareInputs(*src, projection, pushed, std::move(prune_filters),
-                                                         stage.source_splits);
+        auto cfg = dandelion::ParquetConfigFor(stage.scan->source->file_row_groups, projection, pushed,
+                                             std::move(prune_filters), stage.source_splits, 1 << 10, 0);
+        auto inputs = catalog::BuildParquetFooters(*src, /*page_index=*/true);
+        cfg.page_index_offsets = inputs.page_index_offsets;
+        cfg.page_index_sizes = inputs.page_index_sizes;
+        const auto cfg_buf = SerializeToBuffer(cfg);
         for (size_t f = 0; f < inputs.footers.size(); f++) {
             const auto &footer = inputs.footers[f];
             const auto &url = inputs.urls[f];
             mock::Reset();
-            mock::AddInput(0, mock::MakeBuffer(inputs.cfg[0].data.data(), inputs.cfg[0].data.size()), "config", 0);
+            mock::AddInput(0, mock::MakeBuffer(cfg_buf.data(), cfg_buf.size()), "config", 0);
             mock::AddInput(1, mock::MakeBuffer(footer.data.data(), footer.data.size()), footer.identifier, footer.key);
             mock::AddInput(2, mock::MakeBuffer(url.data.data(), url.data.size()), url.identifier, url.key);
             FeedDynamicFilters(stage.DynFilterSourceStages(/*prune_only=*/true));
@@ -454,15 +507,38 @@ PartitionedBlocks MockRuntime::RunParquetStage(const LeafStage &stage) {
     return out;
 }
 
-BlockSet MockRuntime::Run(const PhysicalPlan &plan, const std::unordered_map<size_t, BlockSet> &provided) {
+void MockRuntime::RunRound(const PhysicalPlan &plan) {
     plan_ = &plan;
-    provided_table_blocks_ = provided;
     stage_outputs_.clear();
     stage_dyn_filters_.clear();
     for (size_t idx : ExecutionOrder()) {
-        stage_outputs_[idx] = RunStage(*plan.stages[idx]);
-        CombineDynamicFilters(*plan.stages[idx]);
+        const Stage &stage = *plan.stages[idx];
+        if (stage.IsMaterialized()) {
+            stage_outputs_[idx] = round_sets_.at(static_cast<const plan::MaterializedStage &>(stage).set_name);
+            continue;
+        }
+        stage_outputs_[idx] = RunStage(stage);
+        CombineDynamicFilters(stage);
     }
+    for (size_t idx : plan.output_stages) {
+        round_sets_[plan.OutputName(idx)] = stage_outputs_.at(idx);
+    }
+}
+
+plan::RuntimeStats MockRuntime::StatsOf(size_t stage_idx) const {
+    plan::RuntimeStats stats{0, 0};
+    for (const auto &[p, blocks] : stage_outputs_.at(stage_idx)) {
+        for (const auto &b : blocks) {
+            stats.rows += reinterpret_cast<const memory::BlockHeader *>(b.data())->row_count;
+            stats.bytes += b.size();
+        }
+    }
+    return stats;
+}
+
+BlockSet MockRuntime::Run(const PhysicalPlan &plan, const std::unordered_map<size_t, BlockSet> &provided) {
+    provided_table_blocks_ = provided;
+    RunRound(plan);
     // The root gathers into a single result; flatten its partitions (the default
     // single partition is the common case) into one block set.
     BlockSet result;

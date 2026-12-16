@@ -4,7 +4,6 @@
 #include "plume/common/result.hpp"
 
 #include "duckdb/main/connection.hpp"
-#include "duckdb/parser/keyword_helper.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -19,7 +18,6 @@ namespace plume::catalog {
 
 namespace {
 
-// One file/URL reference found in a FROM/JOIN position.
 struct FileRef {
     std::string alias;              // generated identifier (local sources only)
     std::vector<std::string> paths; // all paths (size > 1 for a bracket-list source)
@@ -32,7 +30,7 @@ std::string Lower(std::string s) {
 }
 
 std::string Extension(const std::string &path) {
-    // std::filesystem on a URL still yields the trailing ".ext", which is what we want.
+    // std::filesystem on a URL still yields the trailing ".<ext>".
     return Lower(std::filesystem::path(path).extension().string());
 }
 
@@ -58,7 +56,6 @@ std::string AliasFromPath(const std::string &path) {
     return out;
 }
 
-// Case-insensitive whole-word match of `kw` at position `i` in `sql`.
 bool KeywordAt(const std::string &sql, size_t i, const char *kw) {
     size_t n = std::strlen(kw);
     if (i + n > sql.size()) {
@@ -74,8 +71,7 @@ bool KeywordAt(const std::string &sql, size_t i, const char *kw) {
     return left && right;
 }
 
-// Keywords that terminate a FROM-clause entry/list (so the table-ref scan stops
-// rather than treating them as an alias).
+// Keywords that terminate a FROM-clause entry/list.
 bool IsFromStopKeyword(const std::string &w) {
     static const std::unordered_set<std::string> kw = {
         "where", "group",  "order", "having", "limit", "offset", "union", "except", "intersect", "join",
@@ -83,13 +79,10 @@ bool IsFromStopKeyword(const std::string &w) {
     return kw.count(w) > 0;
 }
 
-// Rewrites the file/url table references in `sql`, returning the rewritten SQL and
-// the (deduplicated, local-only) set of sources still needing LoadDataFile. Remote
-// references are rewritten inline to plume_remote(...) calls and need no further
-// action from the caller. Handles single-table FROM/JOIN as well as comma-separated
-// FROM lists (`FROM a.csv x, https://h/b y`); subquery entries (derived tables) are
-// recursed into so sources nested inside them are rewritten too. Quoted-string
-// literals are skipped so a keyword/path inside one is never matched.
+// Rewrites the file/url table references in `sql`, returning the rewritten SQL and the set of 
+// sources that still need to be loaded. 
+// Remote references are rewritten inline to plume_remote(...) calls and need no further action 
+// from the caller.
 std::pair<std::string, std::vector<FileRef>> RewriteSources(const std::string &sql) {
     std::map<std::string, size_t> local_by_path; // raw primary path -> index into `locals`
     std::vector<FileRef> locals;
@@ -107,7 +100,8 @@ std::pair<std::string, std::vector<FileRef>> RewriteSources(const std::string &s
             i++;
         }
     };
-    // The lowercase identifier word at `i`; `end` is set just past it (== i if none).
+
+    // The lowercase identifier word at `i`.
     auto peek_word = [&](size_t i, size_t &end) {
         std::string w;
         size_t j = i;
@@ -118,6 +112,7 @@ std::pair<std::string, std::vector<FileRef>> RewriteSources(const std::string &s
         end = j;
         return w;
     };
+
     // Returns the index just past the ')' matching the '(' at `open`.
     auto find_paren_end = [&](size_t open) -> size_t {
         size_t i = open;
@@ -149,6 +144,7 @@ std::pair<std::string, std::vector<FileRef>> RewriteSources(const std::string &s
         }
         return sql.size();
     };
+    
     // Records a resolved reference (local or remote) and queues its text replacement.
     auto record_source = [&](std::vector<std::string> paths, size_t b, size_t e) {
         const std::string &primary = paths[0];
@@ -180,9 +176,10 @@ std::pair<std::string, std::vector<FileRef>> RewriteSources(const std::string &s
         }
         repls.push_back({b, e, duckdb::SQLQuotedIdentifier::ToString(locals[it->second].alias)});
     };
+
     // Try to read a bracket-list of quoted paths/urls: ['url1', 'url2', ...].
-    // If found at `i` (pointing at '['), records the multi-file source and returns
-    // true (with `i` advanced past the closing ']'). Returns false otherwise.
+    // If list is found at `i`, it records the multi-file source and returns true (with `i` 
+    // advanced past the closing ']'). Otherwise, returns false.
     auto read_array_ref = [&](size_t &i) -> bool {
         if (i >= sql.size() || sql[i] != '[') {
             return false;
@@ -224,6 +221,7 @@ std::pair<std::string, std::vector<FileRef>> RewriteSources(const std::string &s
         record_source(std::move(urls), b, i);
         return true;
     };
+
     // Read one table-reference token (quoted or bare) at `i`, recording it if it is
     // a file/url source. No-op when positioned at a subquery '(' or end.
     auto read_table_ref = [&](size_t &i) {
@@ -251,8 +249,8 @@ std::pair<std::string, std::vector<FileRef>> RewriteSources(const std::string &s
             record_source({raw}, b, i);
         }
     };
-    // Skip an optional table alias (`[AS] name`) following a table ref; stop without
-    // consuming a clause/join keyword.
+
+    // Skip an optional table alias (`[AS] name`) following a table ref.
     auto skip_alias = [&](size_t &i) {
         skip_ws(i);
         size_t end = 0;
@@ -272,13 +270,50 @@ std::pair<std::string, std::vector<FileRef>> RewriteSources(const std::string &s
         i = end; // a bare alias
     };
 
-    // Scans sql[begin, end) for FROM/JOIN table references. A subquery
-    // (derived table) found in a table-ref position is recursed into via
-    // scan_range on its inner span, so sources nested inside it get rewritten
-    // the same as top-level ones; `i` then resumes right after its ')'.
+    // Scans sql[begin, end) for FROM/JOIN table references recursively.
     std::function<void(size_t, size_t)> scan_range = [&](size_t begin, size_t end) {
+        std::vector<bool> in_from{false}; // whether the scan is inside a FROM clause
+        
+        auto read_from_entry = [&](size_t &i) {
+            skip_ws(i);
+            if (i < end && sql[i] == '(') {
+                size_t close = find_paren_end(i);
+                scan_range(i + 1, close - 1);
+                i = close;
+            } else if (!read_array_ref(i)) {
+                read_table_ref(i);
+            }
+            skip_alias(i);
+        };
         for (size_t i = begin; i < end;) {
             char c = sql[i];
+            if (c == '(') {
+                in_from.push_back(false);
+                i++;
+                continue;
+            }
+            if (c == ')') {
+                if (in_from.size() > 1) {
+                    in_from.pop_back();
+                }
+                i++;
+                continue;
+            }
+            if (c == ',' && in_from.back()) {
+                i++;
+                read_from_entry(i);
+                continue;
+            }
+            if (IsIdentChar(c) && (i == begin || !IsIdentChar(sql[i - 1]))) {
+                size_t word_end = 0;
+                std::string w = peek_word(i, word_end);
+                static const std::unordered_set<std::string> kFromEnd = {
+                    "select", "where", "group", "order", "having", "limit", "offset", "union", "except",
+                    "intersect", "window", "qualify"};
+                if (kFromEnd.count(w)) {
+                    in_from.back() = false;
+                }
+            }
             if (c == '\'' || c == '"') {
                 char q = c;
                 i++;
@@ -300,21 +335,14 @@ std::pair<std::string, std::vector<FileRef>> RewriteSources(const std::string &s
                 } else if (!read_array_ref(i)) {
                     read_table_ref(i);
                 }
+                in_from.back() = true;
                 continue;
             }
             if (i + 4 <= end && KeywordAt(sql, i, "from")) {
                 i += 4;
                 // A comma-separated list of table references, each optionally aliased.
                 while (true) {
-                    skip_ws(i);
-                    if (i < end && sql[i] == '(') {
-                        size_t close = find_paren_end(i);
-                        scan_range(i + 1, close - 1);
-                        i = close;
-                    } else if (!read_array_ref(i)) {
-                        read_table_ref(i);
-                    }
-                    skip_alias(i);
+                    read_from_entry(i);
                     skip_ws(i);
                     if (i < end && sql[i] == ',') {
                         i++;
@@ -322,6 +350,7 @@ std::pair<std::string, std::vector<FileRef>> RewriteSources(const std::string &s
                     }
                     break;
                 }
+                in_from.back() = true;
                 continue;
             }
             i++;

@@ -11,6 +11,8 @@ namespace {
 // non-owning views over these (with the ident/key preserved).
 std::map<size_t, std::vector<plume::abi::InputItem>> g_inputs;
 std::vector<plume::mock::Output> g_outputs;
+std::vector<plume::abi::SetMetadata> g_set_metadata;
+std::string g_meta_output;
 
 plume::abi::InputItem View(const plume::abi::InputItem &it) {
     return plume::abi::InputItem {
@@ -106,8 +108,14 @@ Result<std::optional<InputItem>> GetOptionalInputSingleton(size_t set_idx) {
     return std::make_optional(View(it->second[0]));
 }
 
-void AddOutput(const std::string &ident, size_t set_idx, DataBuffer buffer, size_t key) {
-    g_outputs.push_back(plume::mock::Output {ident, set_idx, key, std::move(buffer)});
+void AddOutput(const std::string &ident, size_t set_idx, DataBuffer buffer, size_t key, uint64_t rows) {
+    g_outputs.push_back(plume::mock::Output {ident, set_idx, key, std::move(buffer), rows});
+}
+
+Result<std::vector<SetMetadata>> GetSetMetadataInputs() { return g_set_metadata; }
+
+void AddMetaOutput(DataBuffer buffer) {
+    g_meta_output.assign(reinterpret_cast<const char *>(buffer.data()), buffer.size());
 }
 
 } // namespace plume::abi
@@ -121,7 +129,13 @@ namespace plume::mock {
 void Reset() {
     g_inputs.clear();
     g_outputs.clear();
+    g_set_metadata.clear();
+    g_meta_output.clear();
 }
+
+void SetMetadataInputs(std::vector<abi::SetMetadata> sets) { g_set_metadata = std::move(sets); }
+
+const std::string &MetaOutput() { return g_meta_output; }
 
 void SetInput(size_t set_idx, std::vector<DataBuffer> buffers) {
     std::vector<abi::InputItem> items;

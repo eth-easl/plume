@@ -46,6 +46,7 @@ option(PLUME_INCLUDES         "Include additional cmake files"                 O
 
 # internals
 option(PLUME_RECYCLING_ALLOCATOR "Recycle small/short-lived allocations through a per-thread free-list pool instead of malloc/free" ON)
+option(PLUME_COLORED_PRINTS "Color printed output with ANSI escape codes" ON)
 option(PLUME_DSL_STDIO "Register the stdio output set on generated Dandelion function compositions (debugging)" ON)
 if(PLUME_DSL_STDIO)
   add_compile_definitions(PLUME_DSL_STDIO)

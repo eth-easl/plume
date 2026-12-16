@@ -1,6 +1,7 @@
 #include "plume/parser/expression_translator.hpp"
 
 #include "plume/common/result.hpp"
+#include "plume/expression/function_registry.hpp"
 
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
@@ -63,6 +64,27 @@ static Result<expr::ExprNode> TranslateFunction(const duckdb::BoundFunctionExpre
     }
     default: {
         TRY(auto children, TranslateChildren(fn.GetChildren()));
+        const std::string name = fn.Function().GetName().GetIdentifierName();
+        const auto &resolved = fn.Function().GetArguments();
+        const bool decimal_arithmetic = fn.GetReturnType().id() == duckdb::LogicalTypeId::DECIMAL &&
+                                        (name == "+" || name == "-" || name == "*" || name == "/" || name == "%");
+        for (size_t i = 0; i < children.size() && i < resolved.size(); i++) {
+            duckdb::LogicalType arg = resolved[i];
+            if (arg.id() == duckdb::LogicalTypeId::ANY || arg.id() == duckdb::LogicalTypeId::INVALID ||
+                arg.IsNested() || arg.id() == duckdb::LogicalTypeId::VARCHAR) {
+                continue;
+            }
+            uint8_t width, scale;
+            if (decimal_arithmetic && arg.IsIntegral() && arg.GetDecimalProperties(width, scale)) {
+                // an integer operand of the decimal kernel is a DECIMAL(width, 0) of the same physical type
+                arg = duckdb::LogicalType::DECIMAL(width, 0);
+            }
+            if (ToLogicalType(children[i].return_type) == arg) {
+                continue;
+            }
+            TRY(auto want, TryCatch([&] { return FromLogicalType(arg); }));
+            children[i] = expr::ExprNode::Cast(std::move(children[i]), want, /*try_cast=*/false);
+        }
         return expr::ExprNode::Function(fn.Function().GetName().GetIdentifierName(),
                                         FromLogicalType(fn.GetReturnType()), std::move(children));
     }
@@ -137,18 +159,31 @@ Result<exec::AggregateSpec> TranslateAggregate(const duckdb::BoundAggregateExpre
         return Error("Ordered aggregates are not supported.", ErrorKind::NotImplemented);
     }
     exec::AggregateSpec spec;
-    // statistics_propagation can swap sum -> sum_no_overflow when it proves no
-    // overflow; Plume only registers plain sum (same result), so normalize back.
-    const auto &func_name = agg.Function().GetName().GetIdentifierName();
-    spec.func_name = (func_name == "sum_no_overflow") ? "sum" : func_name;
+    spec.func_name = agg.Function().GetName().GetIdentifierName();
     spec.return_type = FromLogicalType(agg.GetReturnType());
     spec.distinct = agg.IsDistinct();
     spec.arguments.reserve(agg.GetChildren().size());
+    std::vector<duckdb::LogicalType> arg_types;
+    arg_types.reserve(agg.GetChildren().size());
     for (auto &child : agg.GetChildren()) {
         TRY(auto arg, TranslateExpression(*child));
+        arg_types.push_back(ToLogicalType(arg.return_type));
         spec.arguments.push_back(std::move(arg));
     }
+
+    // Check and fail at compile time, not inside a stage.
+    TRYV(expr::ResolveAggregateFunction(spec.func_name, arg_types));
     return spec;
+}
+
+Result<exec::SortKey> TranslateSortKey(const duckdb::BoundOrderByNode &order) {
+    exec::SortKey key;
+    TRY(key.expr, TranslateExpression(*order.expression));
+    key.order = order.type == duckdb::OrderType::DESCENDING ? exec::SortOrder::DESCENDING
+                                                             : exec::SortOrder::ASCENDING;
+    key.null_order = order.null_order == duckdb::OrderByNullType::NULLS_FIRST ? exec::NullOrder::NULLS_FIRST
+                                                                                : exec::NullOrder::NULLS_LAST;
+    return key;
 }
 
 Result<exec::JoinKind> JoinKindFromType(duckdb::JoinType type) {

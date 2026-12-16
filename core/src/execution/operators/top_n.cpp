@@ -3,7 +3,6 @@
 #include "plume/expression/expression_builder.hpp"
 
 #include "duckdb/common/serializer/serializer.hpp"
-#include "duckdb/common/types/vector.hpp"
 
 #include <algorithm>
 
@@ -38,6 +37,17 @@ void TopNTemplate::Serialize(duckdb::Serializer &s) const {
     });
     s.WriteProperty(102, "limit", limit);
     s.WriteProperty(103, "offset", offset);
+}
+
+std::string TopNTemplate::ToString(const Schema *s) const {
+    std::string sk_str = "";
+    for (size_t i = 0; i < sort_keys.size(); i++) {
+        if (i) sk_str += ", ";
+        sk_str += sort_keys[i].ToString(s);
+    }
+
+    return "TOP_N { sort_keys: [" + sk_str + "], limit: " + std::to_string(limit) + 
+           ", offset: " + std::to_string(offset) + " }";
 }
 
 //===----------------------------------------------------------------------===//

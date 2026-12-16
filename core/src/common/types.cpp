@@ -8,6 +8,24 @@ namespace plume {
 using duckdb::LogicalType;
 using duckdb::LogicalTypeId;
 
+const char *TypeIdName(TypeId id) {
+    switch (id) {
+    case TypeId::BOOLEAN: return "BOOLEAN";
+    case TypeId::INT8:    return "INT8";
+    case TypeId::INT16:   return "INT16";
+    case TypeId::INT32:   return "INT32";
+    case TypeId::INT64:   return "INT64";
+    case TypeId::HUGEINT: return "HUGEINT";
+    case TypeId::FLOAT:   return "FLOAT";
+    case TypeId::DOUBLE:  return "DOUBLE";
+    case TypeId::VARCHAR: return "VARCHAR";
+    case TypeId::DECIMAL: return "DECIMAL";
+    case TypeId::DATE:    return "DATE";
+    case TypeId::TIME:    return "TIME";
+    }
+    return "?";
+}
+
 //===----------------------------------------------------------------------===//
 // ColumnType
 //===----------------------------------------------------------------------===//
@@ -24,6 +42,13 @@ ColumnType ColumnType::Deserialize(duckdb::Deserializer &d) {
     t.decimal_width = d.ReadProperty<uint8_t>(101, "decimal_width");
     t.decimal_scale = d.ReadProperty<uint8_t>(102, "decimal_scale");
     return t;
+}
+
+std::string ColumnType::ToString() const {
+    if (id == TypeId::DECIMAL) {
+        return "DECIMAL(" + std::to_string(decimal_width) + "," + std::to_string(decimal_scale) + ")";
+    }
+    return TypeIdName(id);
 }
 
 //===----------------------------------------------------------------------===//
@@ -70,6 +95,16 @@ Schema Schema::Deserialize(duckdb::Deserializer &d) {
         schema.columns.push_back(list.ReadElement<Column>());
     });
     return schema;
+}
+
+std::string Schema::ToString() const {
+    std::string out;
+    for (size_t i = 0; i < columns.size(); i++) {
+        if (i) out += ", ";
+        const auto &col = columns[i];
+        out += col.name + ": " + col.type.ToString();
+    }
+    return out;
 }
 
 //===----------------------------------------------------------------------===//

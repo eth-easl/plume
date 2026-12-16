@@ -57,22 +57,22 @@ std::string CompiledQuery::ResultToString(const dandelion::BinaryData& data) {
 // Client
 //===----------------------------------------------------------------------===//
 
-Client::Client(parser::ConverterConfig converter_cfg, size_t fetcher_threads)
+Client::Client(plan::PlannerConfig planner_cfg, size_t fetcher_threads)
     : db_(nullptr), con_(db_), catalog_(std::make_shared<catalog::SourceCatalog>()),
-      converter_cfg_(std::move(converter_cfg)), fetcher_threads_(fetcher_threads) {
+      planner_cfg_(std::move(planner_cfg)), fetcher_threads_(fetcher_threads) {
     auto registry = duckdb::make_shared_ptr<catalog::PlumeRemoteInfo>();
     registry->catalog = catalog_;
     catalog::RegisterPlumeRemote(con_, std::move(registry));
 }
 
 Result<CompiledQuery> Client::Resolve(const std::string &sql, const std::string &query_name) {
-    TRY(auto cc, parser::CompileQuery(con_, *catalog_, sql, query_name, converter_cfg_, fetcher_threads_));
+    TRY(auto cc, parser::CompileQuery(con_, *catalog_, sql, query_name, planner_cfg_, fetcher_threads_));
     return ToCompiledQuery(std::move(cc));
 }
 
 Result<QueryResponse> Client::Execute(const std::string &sql, const ExecutionConfig &exec_cfg,
         const std::string &query_name) {
-    TRY(auto cc, parser::CompileQuery(con_, *catalog_, sql, query_name, converter_cfg_, fetcher_threads_));
+    TRY(auto cc, parser::CompileQuery(con_, *catalog_, sql, query_name, planner_cfg_, fetcher_threads_));
     TRY(auto body, dandelion::InvocationBody(cc.composition, /*is_registered=*/false));
 
     cpr::Response resp =

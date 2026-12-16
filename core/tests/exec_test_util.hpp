@@ -23,7 +23,7 @@ inline std::vector<plume::memory::OwnedBlock> RunBlocks(plume::exec::Executor &e
                                                         plume::memory::Allocator &alloc) {
     using namespace plume;
     std::vector<memory::OwnedBlock> out;
-    exec::OutputEmit emit = [&](const std::string &, size_t, DataBuffer buf, size_t) {
+    exec::OutputEmit emit = [&](const std::string &, size_t, DataBuffer buf, size_t, uint64_t) {
         memory::OwnedBlock ob;
         ob.size = buf.size();
         ob.data = alloc.Allocate(buf.size());

@@ -1,23 +1,33 @@
 #include "duckdb.hpp"
+#include "abi_mock.hpp"
 #include "mock_runtime.hpp"
 #include "test_util.hpp"
 
 #include "plume/catalog/catalog.hpp"
+#include "plume/catalog/composition_inputs.hpp"
 #include "plume/catalog/parquet.hpp"
 #include "plume/catalog/plume_remote.hpp"
 #include "plume/catalog/remote_resolver.hpp"
+#include "plume/catalog/source_scan.hpp"
+#include "plume/common/serial.hpp"
 #include "plume/dandelion/composition.hpp"
+#include "plume/execution/operators/aggregate.hpp"
 #include "plume/execution/operators/dynamic_filter.hpp"
 #include "plume/execution/operators/join.hpp"
 #include "plume/execution/pipeline.hpp"
+#include "plume/functions/planner.hpp"
 #include "plume/memory/adapter.hpp"
+#include "plume/parquet/parquet.hpp"
 #include "plume/parser/converter.hpp"
-#include "plume/parser/physical_plan.hpp"
+#include "plume/plan/physical_plan.hpp"
+#include "plume/plan/planner.hpp"
 
 #include "duckdb/common/types/data_chunk.hpp"
 
 #include <algorithm>
 #include <cstring>
+#include "duckdb/common/string_util.hpp"
+
 #include <filesystem>
 #include <map>
 #include <set>
@@ -28,6 +38,7 @@ using namespace plume;
 using namespace plume::catalog;
 using namespace plume::client;
 using namespace plume::parser;
+using namespace plume::plan;
 
 namespace {
 
@@ -75,11 +86,11 @@ std::vector<std::string> DuckRows(duckdb::Connection &con, const std::string &sq
     return rows;
 }
 
-// Build a ConverterConfig from the handful of knobs these tests vary; projection/
+// Build a PlannerConfig from the handful of knobs these tests vary; projection/
 // filter pushdown stay at their (enabled) default since no in-memory-table test
 // needs to toggle them.
-ConverterConfig Cfg(bool pre_aggregate, uint32_t max_splits = 1, uint64_t target_rows_per_split = 1u << 20) {
-    ConverterConfig cfg;
+PlannerConfig Cfg(bool pre_aggregate, uint32_t max_splits = 1, uint64_t target_rows_per_split = 1u << 20) {
+    PlannerConfig cfg;
     cfg.early_aggregation = pre_aggregate;
     cfg.max_splits = max_splits;
     cfg.target_rows_per_split = target_rows_per_split;
@@ -88,12 +99,54 @@ ConverterConfig Cfg(bool pre_aggregate, uint32_t max_splits = 1, uint64_t target
 
 // Compare Plume's result to DuckDB's. When `ordered` is false (no ORDER BY) the
 // rows are compared as multisets.
+// The blocks of a stage's output, all partitions concatenated.
+BlockSet Flatten(const PartitionedBlocks &parts) {
+    BlockSet out;
+    for (const auto &[p, blocks] : parts) {
+        out.insert(out.end(), blocks.begin(), blocks.end());
+    }
+    return out;
+}
+
+// Runs `sql` planned adaptively, one round after the other, on the mock runtime. As in the
+// planner function, every later round plans a deserialized copy of the plan and config.
+BlockSet RunAdaptive(duckdb::Connection &con, const std::string &sql, PlannerConfig cfg, uint32_t *rounds = nullptr) {
+    cfg.adaptive = true;
+    LogicalPlan plan = BuildLogicalPlan(con, sql, cfg).unwrap();
+    MockRuntime runtime(con);
+    while (true) {
+        if (plan.aqe_round > 0) {
+            auto plan_bytes = SerializeToBuffer(plan);
+            plan = DeserializeFromBytes<LogicalPlan>(plan_bytes.data(), plan_bytes.size());
+            auto cfg_bytes = SerializeToBuffer(cfg);
+            cfg = DeserializeFromBytes<PlannerConfig>(cfg_bytes.data(), cfg_bytes.size());
+        }
+        auto stages = PlanNext(plan, cfg).unwrap();
+        runtime.RunRound(*stages);
+        if (plan.Done()) {
+            if (rounds) {
+                *rounds = plan.aqe_round;
+            }
+            return Flatten(runtime.StageOutput(stages->root_idx));
+        }
+        for (size_t s : stages->output_stages) {
+            plan.SetRuntimeStats(stages->OutputName(s), runtime.StatsOf(s)).unwrap();
+        }
+    }
+}
+
 void ExpectMatch(duckdb::Connection &con, const std::string &sql, bool ordered,
                  const SourceCatalog &sources = {}, bool pre_aggregate = true, uint32_t max_splits = 1,
-                 uint64_t target_rows_per_split = 1u << 20) {
-    auto plan = BuildPhysicalPlan(con, sql, sources, Cfg(pre_aggregate, max_splits, target_rows_per_split)).unwrap();
-    MockRuntime runtime(con);
-    auto plume_rows = PlumeRows(runtime.Run(*plan));
+                 uint64_t target_rows_per_split = 1u << 20, bool adaptive = false) {
+    const PlannerConfig cfg = Cfg(pre_aggregate, max_splits, target_rows_per_split);
+    std::vector<std::string> plume_rows;
+    if (adaptive) {
+        plume_rows = PlumeRows(RunAdaptive(con, sql, cfg));
+    } else {
+        auto plan = BuildPhysicalPlan(con, sql, cfg).unwrap();
+        MockRuntime runtime(con);
+        plume_rows = PlumeRows(runtime.Run(*plan));
+    }
     auto duck_rows = DuckRows(con, sql);
 
     if (!ordered) {
@@ -188,7 +241,7 @@ const LeafStage *FindLeaf(const PhysicalPlan &plan, const std::string &source_na
     for (auto &s : plan.stages) {
         if (!s->IsLeaf()) continue;
         auto *leaf = static_cast<const LeafStage *>(s.get());
-        if (leaf->data_source->name == source_name) {
+        if (leaf->scan->data_source->name == source_name) {
             return leaf;
         }
     }
@@ -198,7 +251,7 @@ const LeafStage *FindLeaf(const PhysicalPlan &plan, const std::string &source_na
 size_t CountLeaves(const PhysicalPlan &plan, DataSourceType type) {
     size_t n = 0;
     for (auto &s : plan.stages) {
-        if (s->IsLeaf() && static_cast<const LeafStage &>(*s).data_source->type == type) {
+        if (s->IsLeaf() && static_cast<const LeafStage &>(*s).scan->data_source->type == type) {
             n++;
         }
     }
@@ -320,16 +373,14 @@ TEST_CASE("structure: decimal aggregate decompositions build (pre-aggregate on a
     const char *sql = "SELECT flag, sum(qty), sum(price * (1 - disc)), avg(qty), avg(disc), "
                       "min(price), max(price), count(*) FROM li GROUP BY flag";
     for (bool pa : {true, false}) {
-        CHECK(BuildPhysicalPlan(con, sql, {}, Cfg(pa)).is_ok());
+        CHECK(BuildPhysicalPlan(con, sql, Cfg(pa)).is_ok());
     }
 }
 
 // avg(DECIMAL) must come out correctly scaled even without pre-aggregation. The
-// single-phase aggregate resolves DuckDB's native decimal avg via the physical
-// storage-type fallback in ResolveAggregateFunction, which needs an
-// AverageDecimalBindData (the decimal's scale) at Finalize time; Plume's aggregate
-// operator never runs DuckDB's bind step (a null AggregateInputData), so without
-// special-casing this the result comes back unscaled (10^scale too large).
+// single-phase aggregate runs DuckDB's decimal avg, whose Finalize descales by the
+// AverageDecimalBindData that ResolveAggregateFunction builds through the contextless
+// bind; if that bind data were dropped the result would come back 10^scale too large.
 TEST_CASE("e2e: decimal avg (pre-aggregate on and off)") {
     duckdb::DuckDB db(nullptr);
     duckdb::Connection con(db);
@@ -480,7 +531,7 @@ TEST_CASE("composition: structure for a single source stage") {
     duckdb::DuckDB db(nullptr);
     auto con = MakeDb(db);
     auto plan = BuildPhysicalPlan(con, "SELECT o_id, amount FROM orders WHERE amount > 20").unwrap();
-    auto comp = dandelion::BuildDandelionComposition(con, *plan, "Q", ConverterConfig{}).unwrap();
+    auto comp = BuildDandelionComposition(con, *plan, "Q", PlannerConfig{}).unwrap();
 
     CHECK(CountLeaves(*plan, DataSourceType::LOCAL_TABLE) == 1); // one base table (orders)
     CHECK(FindLeaf(*plan, "orders") != nullptr);
@@ -504,7 +555,7 @@ TEST_CASE("composition: three-table join wiring") {
                                   "JOIN customers c ON o.cust = c.c_id "
                                   "JOIN tiers t ON c.tier = t.t_id")
                     .unwrap();
-    auto comp = dandelion::BuildDandelionComposition(con, *plan, "J3", ConverterConfig{}).unwrap();
+    auto comp = BuildDandelionComposition(con, *plan, "J3", PlannerConfig{}).unwrap();
 
     CHECK(CountLeaves(*plan, DataSourceType::LOCAL_TABLE) == 3); // orders, customers, tiers
     CHECK(StageTemplates(comp).size() == plan->stages.size());
@@ -525,10 +576,9 @@ TEST_CASE("composition: data parallelism emits keyed shardings") {
     // two-phase grouped aggregate read its shuffled partials keyed (`keyed`/`anyKeyed`).
     auto plan = BuildPhysicalPlan(con,
                                   "SELECT c.name, sum(o.amount) FROM orders o JOIN customers c "
-                                  "ON o.cust = c.c_id GROUP BY c.name",
-                                  {}, Cfg(true, /*max_splits=*/4, /*target_rows_per_split=*/1))
+                                  "ON o.cust = c.c_id GROUP BY c.name", Cfg(true, /*max_splits=*/4, /*target_rows_per_split=*/1))
                     .unwrap();
-    auto comp = dandelion::BuildDandelionComposition(con, *plan, "P", Cfg(true, /*max_splits=*/4,
+    auto comp = BuildDandelionComposition(con, *plan, "P", Cfg(true, /*max_splits=*/4,
                                                                           /*target_rows_per_split=*/1))
                     .unwrap();
 
@@ -545,7 +595,7 @@ TEST_CASE("composition: data parallelism emits keyed shardings") {
                                         "SELECT c.name, sum(o.amount) FROM orders o JOIN customers c "
                                         "ON o.cust = c.c_id GROUP BY c.name")
                           .unwrap();
-    auto serial = dandelion::BuildDandelionComposition(con, *serial_plan, "S", ConverterConfig{}).unwrap();
+    auto serial = BuildDandelionComposition(con, *serial_plan, "S", PlannerConfig{}).unwrap();
     CHECK(!ContainsKeyed(serial.dsl, "", " out_"));
 }
 
@@ -557,7 +607,7 @@ TEST_CASE("composition: cross join gives the probe side keyed sharding, "
     // end up as probe (keyed, split) and tiers as build (all, broadcast) — even
     // though composition.cpp only looks at each producer's own output_split, not
     // which relation is "orders" vs "tiers" by name.
-    auto plan = BuildPhysicalPlan(con, "SELECT o.o_id, t.label FROM orders o CROSS JOIN tiers t", {},
+    auto plan = BuildPhysicalPlan(con, "SELECT o.o_id, t.label FROM orders o CROSS JOIN tiers t",
                                   Cfg(true, /*max_splits=*/4, /*target_rows_per_split=*/1))
                     .unwrap();
 
@@ -576,7 +626,7 @@ TEST_CASE("composition: cross join gives the probe side keyed sharding, "
         CHECK(build_split.partitions <= 1);       // the smaller side stays single-partition
     }
 
-    auto comp = dandelion::BuildDandelionComposition(con, *plan, "X",
+    auto comp = BuildDandelionComposition(con, *plan, "X",
                                                      Cfg(true, /*max_splits=*/4, /*target_rows_per_split=*/1))
                     .unwrap();
     CHECK(ContainsKeyed(comp.dsl, "inData = ", ""));  // probe: keyed
@@ -625,10 +675,10 @@ TEST_CASE("structure: two-phase aggregation splits into partial + final") {
     auto con = MakeDb(db);
     const char *sql = "SELECT region, sum(amount) FROM orders GROUP BY region";
 
-    auto with = BuildPhysicalPlan(con, sql, {}, Cfg(/*pre_aggregate=*/true)).unwrap();
+    auto with = BuildPhysicalPlan(con, sql, Cfg(/*pre_aggregate=*/true)).unwrap();
     CHECK(CountOps(*with, exec::OpType::AGGREGATE) == 2); // partial (producing) + final
 
-    auto without = BuildPhysicalPlan(con, sql, {}, Cfg(/*pre_aggregate=*/false)).unwrap();
+    auto without = BuildPhysicalPlan(con, sql, Cfg(/*pre_aggregate=*/false)).unwrap();
     CHECK(CountOps(*without, exec::OpType::AGGREGATE) == 1); // single post-shuffle aggregate
 }
 
@@ -640,7 +690,7 @@ TEST_CASE("structure: DISTINCT aggregate parallelism is driven by input, not out
     con.Query("CREATE TABLE big(g INTEGER, v INTEGER)");
     con.Query("INSERT INTO big SELECT (i % 5), i FROM range(2000) t(i)");
 
-    ConverterConfig cfg = Cfg(true, /*max_splits=*/100, /*target_rows_per_split=*/1);
+    PlannerConfig cfg = Cfg(true, /*max_splits=*/100, /*target_rows_per_split=*/1);
 
     auto MaxPartitions = [](const PhysicalPlan &plan) {
         uint32_t n = 0;
@@ -653,13 +703,13 @@ TEST_CASE("structure: DISTINCT aggregate parallelism is driven by input, not out
     // count(DISTINCT v): forced single-phase (DISTINCT has no algebraic combine). The
     // shuffle must size off the ~2000-row input estimate (capped at max_splits=100),
     // not the ~5-group output estimate.
-    auto distinct_plan = BuildPhysicalPlan(con, "SELECT g, count(DISTINCT v) FROM big GROUP BY g", {}, cfg).unwrap();
+    auto distinct_plan = BuildPhysicalPlan(con, "SELECT g, count(DISTINCT v) FROM big GROUP BY g", cfg).unwrap();
     CHECK(MaxPartitions(*distinct_plan) > 5);
 
     // first(v): also forced single-phase (not in the two-phase whitelist), but with no
     // DISTINCT involved the shuffle must still size off the (small) output-group
     // estimate, same as before this fix — not the 2000-row input.
-    auto first_plan = BuildPhysicalPlan(con, "SELECT g, first(v) FROM big GROUP BY g", {}, cfg).unwrap();
+    auto first_plan = BuildPhysicalPlan(con, "SELECT g, first(v) FROM big GROUP BY g", cfg).unwrap();
     CHECK(MaxPartitions(*first_plan) <= 10);
 }
 
@@ -707,6 +757,299 @@ TEST_CASE("split: data-parallel execution matches DuckDB (mock runtime)") {
     }
 }
 
+TEST_CASE("adaptive: multi-round execution matches DuckDB (mock runtime)") {
+    duckdb::DuckDB db(nullptr);
+    auto con = MakeDb(db);
+    const std::vector<std::pair<std::string, bool>> queries = {
+        {"SELECT o_id, amount FROM orders WHERE amount > 20", false},
+        {"SELECT region, sum(amount), count(*), avg(amount), min(amount), max(amount) FROM orders GROUP BY region",
+         false},
+        {"SELECT sum(amount), avg(amount), count(*) FROM orders", false},
+        {"SELECT c.name, sum(o.amount) FROM orders o JOIN customers c ON o.cust = c.c_id GROUP BY c.name", false},
+        {"SELECT o.o_id, c.name, t.label FROM orders o JOIN customers c ON o.cust = c.c_id "
+         "JOIN tiers t ON c.tier = t.t_id",
+         false},
+        {"SELECT c.name, o.o_id FROM customers c LEFT JOIN orders o ON o.cust = c.c_id", false},
+        {"SELECT c.name, o.o_id FROM customers c FULL OUTER JOIN orders o ON o.cust = c.c_id", false},
+        {"SELECT o_id, amount FROM orders ORDER BY amount DESC, o_id LIMIT 4", true},
+        {"SELECT o_id, (SELECT max(amount) FROM orders o2 WHERE o2.cust = o.cust) FROM orders o", false},
+        {"SELECT o.o_id, t.label FROM orders o CROSS JOIN tiers t", false},
+        {"SELECT o_id, amount FROM orders WHERE amount > (SELECT avg(amount) FROM orders)", false},
+        {"SELECT name FROM customers WHERE c_id NOT IN (SELECT cust FROM orders)", false},
+        {"SELECT name FROM customers c WHERE EXISTS (SELECT 1 FROM orders o WHERE o.cust = c.c_id)", false},
+        {"SELECT cust FROM orders UNION SELECT c_id FROM customers", false},
+        {"SELECT cust, amount FROM orders UNION ALL SELECT c_id, tier FROM customers", false},
+        {"SELECT DISTINCT region FROM orders", false},
+        {"SELECT o_id, region, row_number() OVER (PARTITION BY region ORDER BY amount) FROM orders", false},
+        {"WITH t AS (SELECT cust, sum(amount) AS s FROM orders GROUP BY cust) "
+         "SELECT a.cust, b.s FROM t a JOIN t b ON a.cust = b.cust",
+         false},
+        {"SELECT region, sum(amount) FROM orders GROUP BY ROLLUP (region)", false},
+    };
+    for (uint32_t splits : {1u, 4u}) {
+        for (bool pre_aggregate : {true, false}) {
+            for (const auto &[sql, ordered] : queries) {
+                ExpectMatch(con, sql, ordered, {}, pre_aggregate, splits, 1, /*adaptive=*/true);
+            }
+        }
+    }
+}
+
+TEST_CASE("adaptive: later rounds read the materialized outputs of earlier ones") {
+    duckdb::DuckDB db(nullptr);
+    auto con = MakeDb(db);
+    const std::string sql = "SELECT c.name, sum(o.amount) FROM orders o JOIN customers c ON o.cust = c.c_id "
+                            "GROUP BY c.name ORDER BY c.name";
+    PlannerConfig cfg = Cfg(true, 4, 1);
+    cfg.adaptive = true;
+    LogicalPlan plan = BuildLogicalPlan(con, sql, cfg).unwrap();
+    MockRuntime runtime(con);
+
+    // Round 1: the scans only, each output split for the join.
+    auto first = PlanNext(plan, cfg).unwrap();
+    CHECK(!plan.Done());
+    CHECK(first->aqe_round == 0);
+    CHECK(first->output_stages.size() == 2);
+    for (const auto &s : first->stages) {
+        CHECK(s->IsLeaf());
+        CHECK(!s->LeadsWithJoin());
+    }
+    for (size_t s : first->output_stages) {
+        CHECK(first->stages[s]->pipeline.output_split.partitions > 1);
+    }
+    runtime.RunRound(*first);
+    for (size_t s : first->output_stages) {
+        const RuntimeStats st = runtime.StatsOf(s);
+        CHECK(st.rows > 0);
+        CHECK(st.bytes > 0);
+        plan.SetRuntimeStats(first->OutputName(s), st).unwrap();
+    }
+    // Only what is left remains: the scans are gone, their outputs are materialized leaves.
+    size_t leaves = 0;
+    for (NodeId n : plan.TopologicalOrder()) {
+        CHECK(plan[n].kind != NodeKind::SCAN);
+        if (plan[n].kind == NodeKind::MATERIALIZED) {
+            CHECK(plan[n].AsMaterialized().stats.has_value());
+            leaves++;
+        }
+    }
+    CHECK(leaves == 2);
+
+    // Round 2 reads both through materialized stages, without re-splitting them.
+    auto second = PlanNext(plan, cfg).unwrap();
+    CHECK(second->aqe_round == 1);
+    size_t materialized = 0;
+    for (const auto &s : second->stages) {
+        if (s->IsMaterialized()) {
+            materialized++;
+        }
+        if (s->LeadsWithJoin()) {
+            CHECK(second->stages[s->input_stages[0]]->IsMaterialized());
+            CHECK(second->stages[s->input_stages[1]]->IsMaterialized());
+        }
+    }
+    CHECK(materialized == 2);
+    CHECK(Contains(second->OutputName(second->output_stages[0]), "out_r1_"));
+
+    // The rest runs to the end and matches DuckDB.
+    uint32_t rounds = 0;
+    auto rows = PlumeRows(RunAdaptive(con, sql, cfg, &rounds));
+    CHECK(rounds > 2);
+    CHECK(rows == DuckRows(con, sql));
+}
+
+// The held sets a composition's planner call passes on (its second input list).
+std::vector<std::string> PlannerHeldSets(const std::string &dsl) {
+    const std::string call = "plume_planner (cfg = all plcfg, plan_in = all plan)(";
+    const size_t start = dsl.find(call) + call.size();
+    std::vector<std::string> sets;
+    std::string list = dsl.substr(start, dsl.find(')', start) - start);
+    for (size_t pos = 0; pos < list.size();) {
+        const size_t comma = std::min(list.find(", ", pos), list.size());
+        sets.push_back(list.substr(pos, comma - pos));
+        pos = comma + 2;
+    }
+    return sets;
+}
+
+// The header's input names of a composition.
+std::vector<std::string> HeaderInputs(const dandelion::DandelionComposition &comp) {
+    return dandelion::ParseCompositionInputNames(comp).unwrap();
+}
+
+TEST_CASE("adaptive: plume_planner plans every later round from the serialized plan") {
+    duckdb::DuckDB db(nullptr);
+    auto con = MakeDb(db);
+    const std::string sql = "SELECT c.name, sum(o.amount) FROM orders o JOIN customers c ON o.cust = c.c_id "
+                            "GROUP BY c.name ORDER BY c.name";
+    PlannerConfig cfg = Cfg(true, 4, 1);
+    cfg.adaptive = true;
+    LogicalPlan plan = BuildLogicalPlan(con, sql, cfg).unwrap();
+    MockRuntime runtime(con);
+
+    // The client: round 0, ending with the planner call over everything the rest reads.
+    auto stages = PlanNext(plan, cfg).unwrap();
+    plan.name = "q";
+    auto comp = BuildFirstRoundComposition(con, *stages, plan, cfg).unwrap();
+    CHECK(Contains(comp.dsl, "metafunction plume_planner (cfg, plan_in);"));
+    CHECK(Contains(comp.dsl, "plume_planner (cfg = all plcfg, plan_in = all plan)("));
+    CHECK(Contains(comp.dsl, ") => (result) {"));
+    auto header = HeaderInputs(comp);
+    CHECK(header.size() == comp.in_sets.size());
+    CHECK(header[0] == "plcfg");
+    CHECK(header[1] == "plan");
+    const auto settings = comp.in_sets[0];
+    runtime.RunRound(*stages);
+
+    std::map<std::string, RuntimeStats> stats;
+    auto record = [&](const PhysicalPlan &round) {
+        for (size_t s : round.output_stages) {
+            stats[round.OutputName(s)] = runtime.StatsOf(s);
+        }
+    };
+    record(*stages);
+
+    dandelion::DataItemVec plan_in = comp.in_sets[1];
+    std::vector<std::string> held = PlannerHeldSets(comp.dsl);
+    for (uint32_t round = 1;; round++) {
+        CHECK(round < 16);
+        // What the runtime hands the metafunction: settings, plan and the held sets' metadata.
+        mock::Reset();
+        mock::AddInput(0, mock::MakeBuffer(settings[0].data.data(), settings[0].data.size()), "cfg");
+        mock::AddInput(1, mock::MakeBuffer(plan_in[0].data.data(), plan_in[0].data.size()), "plan");
+        std::vector<abi::SetMetadata> metadata;
+        for (const auto &name : held) {
+            const RuntimeStats st = stats.count(name) ? stats[name] : RuntimeStats{};
+            metadata.push_back({name, 1, st.bytes, st.rows});
+        }
+        mock::SetMetadataInputs(metadata);
+        fn::RunPlanner().unwrap();
+        const std::string dsl = mock::MetaOutput();
+        CHECK(Contains(dsl, "composition q_r" + std::to_string(round) + " ("));
+        CHECK(Contains(dsl, ") => (result) {"));
+        std::string next_plan;
+        for (const auto *o : mock::OutputsForSet(1)) {
+            next_plan.assign(reinterpret_cast<const char *>(o->buffer.data()), o->buffer.size());
+        }
+        CHECK(mock::OutputsForSet(0).size() == 1);
+
+        // The same planning step, run here to execute the round on the mock runtime.
+        plan = DeserializeFromBytes<LogicalPlan>(plan_in[0].data.data(), plan_in[0].data.size());
+        for (const auto &name : held) {
+            if (stats.count(name)) {
+                plan.SetRuntimeStats(name, stats[name]).unwrap();
+            }
+        }
+        stages = PlanNext(plan, cfg).unwrap();
+        CHECK(stages->aqe_round == round);
+        for (const auto &s : stages->stages) {
+            if (s->IsMaterialized()) {
+                const auto &set = static_cast<const MaterializedStage &>(*s).set_name;
+                CHECK(std::find(held.begin(), held.end(), set) != held.end());
+                CHECK(Contains(dsl, set));
+            }
+        }
+        runtime.RunRound(*stages);
+        record(*stages);
+        if (plan.Done()) {
+            CHECK(!Contains(dsl, "plume_planner (cfg"));
+            CHECK(Contains(dsl, "result = outData"));
+            CHECK(PlumeRows(Flatten(runtime.StageOutput(stages->root_idx))) == DuckRows(con, sql));
+            break;
+        }
+        auto expected = SerializeToBuffer(plan);
+        CHECK(next_plan == std::string(reinterpret_cast<const char *>(expected.data()), expected.size()));
+        CHECK(Contains(dsl, "composition q_r" + std::to_string(round) + " (plcfg, plan, "));
+        CHECK(Contains(dsl, "plume_planner (cfg = all plcfg, plan_in = all plan)("));
+        plan_in = {dandelion::DataItem{0, "plan", dandelion::BinaryData(next_plan.begin(), next_plan.end())}};
+        held = PlannerHeldSets(dsl);
+    }
+}
+
+TEST_CASE("adaptive: scans of later rounds read the sets the client prepared") {
+    duckdb::DuckDB db(nullptr);
+    auto con = MakeRemoteJoinDb(db, 1'000'000);
+    auto plan = BuildPhysicalPlan(con, "SELECT o.o_id, c.name FROM plume_remote('remote_orders') o "
+                                       "JOIN customers c ON o.cust = c.cust", Cfg(true))
+                    .unwrap();
+    const LeafStage *orders = FindLeaf(*plan, "remote_orders");
+    const LeafStage *customers = nullptr;
+    for (const auto &s : plan->stages) {
+        if (s->IsLeaf() && s.get() != orders) {
+            customers = static_cast<const LeafStage *>(s.get());
+        }
+    }
+    CHECK(orders && customers);
+    if (!orders || !customers) {
+        return;
+    }
+
+    // Without the client every leaf reads its prepared sets: parquet through pq_prepare.
+    const std::string table = "tin_" + std::to_string(customers->scan->id);
+    const std::string footers = "ftr_" + std::to_string(orders->scan->id);
+    const std::string urls = "url_" + std::to_string(orders->scan->id);
+    const std::vector<std::string> held = {table, footers, urls};
+    auto comp = dandelion::WriteComposition("later", *plan, Cfg(true), nullptr, held).unwrap();
+    CHECK(Contains(comp.dsl, "inData = keyed " + table + ")"));
+    CHECK(Contains(comp.dsl, "footer = anyKeyed " + footers));
+    CHECK(Contains(comp.dsl, "url = anyKeyed " + urls));
+    const auto header = HeaderInputs(comp);
+    CHECK(header.size() == comp.in_sets.size() + held.size());
+    CHECK(header.back() == urls);
+
+    // The pq_prepare config is built from the descriptor.
+    const std::string cfg_var = "cfg_" + std::to_string(orders->idx);
+    const auto pos = std::find(header.begin(), header.end(), cfg_var) - header.begin();
+    CHECK(static_cast<size_t>(pos) < comp.in_sets.size());
+    if (static_cast<size_t>(pos) >= comp.in_sets.size()) {
+        return;
+    }
+    const auto &item = comp.in_sets[pos].at(0);
+    auto cfg = DeserializeFromBytes<parquet::ParquetConfig>(item.data.data(), item.data.size());
+    CHECK(cfg.file_row_group_offsets == std::vector<uint64_t>{0});
+    CHECK(cfg.num_splits == orders->source_splits);
+
+    // With the client, a composition ending with a planner call holds the sets its scans read.
+    const std::string sql = "SELECT o.o_id, c.name FROM plume_remote('remote_orders') o "
+                            "JOIN customers c ON o.cust = c.cust";
+    LogicalPlan remaining = BuildLogicalPlan(con, sql, Cfg(true)).unwrap();
+    remaining.name = "first";
+    CatalogInputs client(con, Cfg(true));
+    auto first = dandelion::WriteComposition(*plan, remaining, Cfg(true), {}, &client).unwrap();
+    const auto first_header = HeaderInputs(first);
+    const auto passed_on = PlannerHeldSets(first.dsl);
+    for (NodeId n : remaining.TopologicalOrder()) {
+        if (remaining[n].kind != NodeKind::SCAN) {
+            continue;
+        }
+        const ScanSource &scan = remaining[n].AsScan();
+        const std::string id = std::to_string(scan.id);
+        const std::vector<std::string> sets = scan.source->type == SourceType::LOCAL_TABLE
+                                                  ? std::vector<std::string>{"tin_" + id}
+                                                  : std::vector<std::string>{"ftr_" + id, "url_" + id};
+        for (const auto &set : sets) {
+            CHECK(std::find(first_header.begin(), first_header.end(), set) != first_header.end());
+            CHECK(std::find(passed_on.begin(), passed_on.end(), set) != passed_on.end());
+        }
+    }
+    CHECK(first_header.size() == first.in_sets.size());
+}
+
+TEST_CASE("adaptive: max_planning_rounds caps the rounds, the last emits the rest") {
+    duckdb::DuckDB db(nullptr);
+    auto con = MakeDb(db);
+    const std::string sql = "SELECT o.o_id, c.name, t.label FROM orders o JOIN customers c ON o.cust = c.c_id "
+                            "JOIN tiers t ON c.tier = t.t_id ORDER BY o.o_id";
+    for (uint32_t cap : {1u, 2u}) {
+        PlannerConfig cfg = Cfg(true, 4, 1);
+        cfg.max_planning_rounds = cap;
+        uint32_t rounds = 0;
+        auto rows = PlumeRows(RunAdaptive(con, sql, cfg, &rounds));
+        CHECK(rounds == cap);
+        CHECK(rows == DuckRows(con, sql));
+    }
+}
+
 TEST_CASE("split: max_splits=1 leaves every stage unpartitioned") {
     duckdb::DuckDB db(nullptr);
     auto con = MakeDb(db);
@@ -729,8 +1072,7 @@ TEST_CASE("split: join inputs co-partition by their join keys") {
     // target_rows_per_split=1 with the cap pushes parallelizable shuffles to the
     // cardinality estimate (>=1), bounded by the cap.
     auto plan = BuildPhysicalPlan(con,
-                                  "SELECT o.o_id, c.name FROM orders o JOIN customers c ON o.cust = c.c_id",
-                                  {}, Cfg(true, cap, 1))
+                                  "SELECT o.o_id, c.name FROM orders o JOIN customers c ON o.cust = c.c_id", Cfg(true, cap, 1))
                     .unwrap();
 
     const Stage *join = nullptr;
@@ -760,8 +1102,7 @@ TEST_CASE("split: grouped aggregate keys by its group columns; sort gathers seri
     // Two-phase grouped aggregate: the producing (partial) stage hash-partitions by
     // the leading group-key column [0].
     {
-        auto plan = BuildPhysicalPlan(con, "SELECT region, sum(amount) FROM orders GROUP BY region",
-                                      {}, Cfg(/*pre_aggregate=*/true, cap, 1))
+        auto plan = BuildPhysicalPlan(con, "SELECT region, sum(amount) FROM orders GROUP BY region", Cfg(/*pre_aggregate=*/true, cap, 1))
                         .unwrap();
         bool keyed = false;
         for (const auto &s : plan->stages) {
@@ -779,8 +1120,7 @@ TEST_CASE("split: grouped aggregate keys by its group columns; sort gathers seri
     // Single-phase grouped aggregate (pre_aggregate off): the producer hash-partitions
     // by the group-key column [0] so equal groups meet in a single aggregate invocation.
     {
-        auto plan = BuildPhysicalPlan(con, "SELECT region, sum(amount) FROM orders GROUP BY region",
-                                      {}, Cfg(/*pre_aggregate=*/false, cap, 1))
+        auto plan = BuildPhysicalPlan(con, "SELECT region, sum(amount) FROM orders GROUP BY region", Cfg(/*pre_aggregate=*/false, cap, 1))
                         .unwrap();
         bool keyed = false;
         for (const auto &s : plan->stages) {
@@ -798,7 +1138,7 @@ TEST_CASE("split: grouped aggregate keys by its group columns; sort gathers seri
     // A global sort gathers every row into one invocation: its producer is serial.
     {
         auto plan =
-            BuildPhysicalPlan(con, "SELECT o_id FROM orders ORDER BY o_id", {}, Cfg(true, cap, 1))
+            BuildPhysicalPlan(con, "SELECT o_id FROM orders ORDER BY o_id", Cfg(true, cap, 1))
                 .unwrap();
         for (const auto &s : plan->stages) {
             CHECK(s->pipeline.output_split.partitions == 1);
@@ -817,7 +1157,7 @@ TEST_CASE("structure: dead join-key columns are pruned before the aggregate shuf
     // BuildAggregate.)
     const char *sql = "SELECT c.name, count(*) FROM orders o JOIN customers c "
                       "ON o.cust = c.c_id GROUP BY c.name";
-    auto plan = BuildPhysicalPlan(con, sql, {}, Cfg(/*pre_aggregate=*/true)).unwrap();
+    auto plan = BuildPhysicalPlan(con, sql, Cfg(/*pre_aggregate=*/true)).unwrap();
     CHECK(!AnyJoinOutputCarries(*plan, "cust"));
     CHECK(!AnyJoinOutputCarries(*plan, "c_id"));
 }
@@ -842,8 +1182,7 @@ TEST_CASE("composition: uncorrelated scalar subquery comparison gives the "
           "bigger side keyed sharding, the subquery side all") {
     duckdb::DuckDB db(nullptr);
     auto con = MakeDb(db);
-    auto plan = BuildPhysicalPlan(con, "SELECT o_id, amount FROM orders WHERE amount > (SELECT avg(amount) FROM orders)",
-                                  {}, Cfg(true, /*max_splits=*/8, /*target_rows_per_split=*/1))
+    auto plan = BuildPhysicalPlan(con, "SELECT o_id, amount FROM orders WHERE amount > (SELECT avg(amount) FROM orders)", Cfg(true, /*max_splits=*/8, /*target_rows_per_split=*/1))
                     .unwrap();
 
     const Stage *join = nullptr;
@@ -864,7 +1203,7 @@ TEST_CASE("composition: uncorrelated scalar subquery comparison gives the "
         CHECK(build_split.partitions <= 1);       // the one-row avg subquery stays single-partition
     }
 
-    auto comp = dandelion::BuildDandelionComposition(con, *plan, "Y",
+    auto comp = BuildDandelionComposition(con, *plan, "Y",
                                                      Cfg(true, /*max_splits=*/8, /*target_rows_per_split=*/1))
                     .unwrap();
     CHECK(ContainsKeyed(comp.dsl, "inData = ", ""));
@@ -1019,7 +1358,7 @@ TEST_CASE("composition: CTE/DELIM plan wires stage-output fan-out") {
     }
     CHECK(fan_out);
 
-    auto comp = dandelion::BuildDandelionComposition(con, *plan, "Q2", ConverterConfig{}).unwrap();
+    auto comp = BuildDandelionComposition(con, *plan, "Q2", PlannerConfig{}).unwrap();
     auto templates = StageTemplates(comp);
     CHECK(templates.size() == plan->stages.size());
     for (auto &st : templates) {
@@ -1058,14 +1397,14 @@ TEST_CASE("dynamic filter: attaches to an INNER join's build side, marks the rem
     duckdb::DuckDB db(nullptr);
     auto con = MakeRemoteJoinDb(db, /*orders_cardinality=*/1'000'000);
     auto plan = BuildPhysicalPlan(con, "SELECT o.o_id, c.name FROM plume_remote('remote_orders') o "
-                                       "JOIN customers c ON o.cust = c.cust", {}, Cfg(true))
+                                       "JOIN customers c ON o.cust = c.cust", Cfg(true))
                     .unwrap();
 
     const LeafStage *orders = FindLeaf(*plan, "remote_orders");
     const auto &in = OnlyDynFilter(orders);
     CHECK(in.file_column == 1); // "cust" is file column 1 of (o_id, cust)
-    CHECK(orders->projection);
-    CHECK(int32_t(in.scan_column) == parquet::ScanColumnIndex(*orders->projection, int32_t(in.file_column)));
+    CHECK(orders->scan->projection);
+    CHECK(int32_t(in.scan_column) == parquet::ScanColumnIndex(*orders->scan->projection, int32_t(in.file_column)));
     CHECK(in.source_stage < plan->stages.size());
     CHECK_MSG(!in.prune, "no footer statistics -> nothing to prune, probe only");
     // pq_stage learns the probe column from the scan's pipeline.
@@ -1093,7 +1432,7 @@ TEST_CASE("dynamic filter: producing leaf stage's dynFilter output is actually b
     duckdb::DuckDB db(nullptr);
     auto con = MakeRemoteJoinDb(db, /*orders_cardinality=*/1'000'000);
     auto plan = BuildPhysicalPlan(con, "SELECT o.o_id, c.name FROM plume_remote('remote_orders') o "
-                                       "JOIN customers c ON o.cust = c.cust", {}, Cfg(true))
+                                       "JOIN customers c ON o.cust = c.cust", Cfg(true))
                     .unwrap();
 
     const LeafStage *orders = FindLeaf(*plan, "remote_orders");
@@ -1101,7 +1440,7 @@ TEST_CASE("dynamic filter: producing leaf stage's dynFilter output is actually b
     CHECK(build_stage.ProducesDynFilter());
     CHECK(build_stage.IsLeaf()); // the case this regression test targets
 
-    auto comp = dandelion::BuildDandelionComposition(con, *plan, "DF", Cfg(true)).unwrap();
+    auto comp = BuildDandelionComposition(con, *plan, "DF", Cfg(true)).unwrap();
 
     const std::string dyn_var = "dfltr_" + std::to_string(build_stage.idx);
     // pq_stage consumes it by name (no row-group statistics -> no pq_prepare)...
@@ -1121,12 +1460,12 @@ TEST_CASE("dynamic filter: probe column sorted in the files -> pq_prepare prunes
     // "cust" row groups [0,99], [100,199], ... -> each spans 1/4 of the range.
     auto con = MakeRemoteJoinDb(db, 1'000'000, {{0, 99}, {100, 199}, {200, 299}, {300, 399}});
     auto plan = BuildPhysicalPlan(con, "SELECT o.o_id, c.name FROM plume_remote('remote_orders') o "
-                                       "JOIN customers c ON o.cust = c.cust", {}, Cfg(true))
+                                       "JOIN customers c ON o.cust = c.cust", Cfg(true))
                     .unwrap();
     const LeafStage *orders = FindLeaf(*plan, "remote_orders");
     CHECK(OnlyDynFilter(orders).prune);
 
-    auto comp = dandelion::BuildDandelionComposition(con, *plan, "DF", Cfg(true)).unwrap();
+    auto comp = BuildDandelionComposition(con, *plan, "DF", Cfg(true)).unwrap();
     const std::string dyn_var = "dfltr_" + std::to_string(OnlyDynFilter(orders).source_stage);
     CHECK(Contains(comp.dsl, "url = anyKeyed url_" + std::to_string(orders->idx) + ", dynFilter = all " + dyn_var));
     // pq_stage evaluates the pruning filter on the rows too (regions no longer carry it).
@@ -1136,7 +1475,7 @@ TEST_CASE("dynamic filter: probe column sorted in the files -> pq_prepare prunes
     duckdb::DuckDB db2(nullptr);
     auto con2 = MakeRemoteJoinDb(db2, 1'000'000, {{0, 399}, {1, 398}, {0, 397}, {2, 399}});
     auto plan2 = BuildPhysicalPlan(con2, "SELECT o.o_id, c.name FROM plume_remote('remote_orders') o "
-                                         "JOIN customers c ON o.cust = c.cust", {}, Cfg(true))
+                                         "JOIN customers c ON o.cust = c.cust", Cfg(true))
                      .unwrap();
     const LeafStage *orders2 = FindLeaf(*plan2, "remote_orders");
     CHECK(!OnlyDynFilter(orders2).prune);
@@ -1165,7 +1504,7 @@ TEST_CASE("dynamic filter: attached by the share of build keys the build side ke
         duckdb::DuckDB db(nullptr);
         auto con = MakeRemoteJoinDb(db, 1'000'000, {}, std::make_shared<FakeRemoteCustomers>(10'000));
         auto plan = BuildPhysicalPlan(con, "SELECT o.o_id, c.name FROM plume_remote('remote_orders') o "
-                                           "JOIN plume_remote('remote_customers') c ON o.cust = c.cust", {}, Cfg(true))
+                                           "JOIN plume_remote('remote_customers') c ON o.cust = c.cust", Cfg(true))
                         .unwrap();
         CHECK(!HasDynFilter(FindLeaf(*plan, "remote_orders")));
     }
@@ -1175,7 +1514,7 @@ TEST_CASE("dynamic filter: attached by the share of build keys the build side ke
         auto con = MakeRemoteJoinDb(db, 1'000'000, {}, std::make_shared<FakeRemoteCustomers>(10'000));
         auto plan = BuildPhysicalPlan(con, "SELECT o.o_id, c.name FROM plume_remote('remote_orders') o "
                                            "JOIN plume_remote('remote_customers') c ON o.cust = c.cust "
-                                           "WHERE c.name = 'alice'", {}, Cfg(true))
+                                           "WHERE c.name = 'alice'", Cfg(true))
                         .unwrap();
         CHECK(HasDynFilter(FindLeaf(*plan, "remote_orders")));
     }
@@ -1186,7 +1525,7 @@ namespace {
 std::unique_ptr<PhysicalPlan> RemoteJoinPlan(const std::string &sql) {
     duckdb::DuckDB db(nullptr);
     auto con = MakeRemoteJoinDb(db, 1'000'000);
-    return BuildPhysicalPlan(con, sql, {}, Cfg(true)).unwrap();
+    return BuildPhysicalPlan(con, sql, Cfg(true)).unwrap();
 }
 
 size_t CountDynamicFilterBuilds(const PhysicalPlan &plan) {
@@ -1270,7 +1609,7 @@ TEST_CASE("dynamic filter: star schema -> several builds filter one scan, bound 
     con.Query("INSERT INTO items VALUES (1, 'x'), (3, 'y')");
     auto plan = BuildPhysicalPlan(con, "SELECT o.o_id, c.name, i.label FROM plume_remote('remote_orders') o "
                                        "JOIN customers c ON o.cust = c.cust "
-                                       "JOIN items i ON o.o_id = i.item", {}, Cfg(true))
+                                       "JOIN items i ON o.o_id = i.item", Cfg(true))
                     .unwrap();
 
     const LeafStage *orders = FindLeaf(*plan, "remote_orders");
@@ -1284,7 +1623,7 @@ TEST_CASE("dynamic filter: star schema -> several builds filter one scan, bound 
     }
     CHECK((file_cols == std::set<uint32_t>{0, 1}));
 
-    auto comp = dandelion::BuildDandelionComposition(con, *plan, "DF", Cfg(true)).unwrap();
+    auto comp = BuildDandelionComposition(con, *plan, "DF", Cfg(true)).unwrap();
     const std::string binding = "dynFilter = all {dfltr_" + std::to_string(sources[0]) + ", dfltr_" +
                                 std::to_string(sources[1]) + "}";
     CHECK(Contains(comp.dsl, "inBuffers = keyed data_" + std::to_string(orders->idx) + ", " + binding));
@@ -1292,15 +1631,20 @@ TEST_CASE("dynamic filter: star schema -> several builds filter one scan, bound 
         CHECK(Contains(comp.dsl, "dfltr_" + std::to_string(src) + " = dynFilter"));
     }
 
-    // The plan printer shows the taps and both ends of every filter edge.
+    // The plan printer shows the taps and both ends of every filter edge: the probe leaf lists each
+    // filter it applies with its source stage, each producer the filters it emits.
     const std::string text = plan->ToString();
     CHECK(Contains(text, "DYNAMIC_FILTER_BUILD"));
+    const std::string leaf_text = orders->ToString("");
+    CHECK(Contains(text, "dynamic filters applied:"));
     for (const auto &in : orders->dynamic_filter_inputs) {
-        const std::string f = "dynfilter #" + std::to_string(in.filter_id);
-        CHECK(Contains(text, f + ": " + orders->pipeline.input_schema.columns[in.scan_column].name +
-                                 " (file column " + std::to_string(in.file_column) + ") <- Stage #" +
-                                 std::to_string(in.source_stage) + "  (probe)"));
-        CHECK(Contains(text, f + " -> Stage #" + std::to_string(orders->idx)));
+        const std::string f = " #" + std::to_string(in.filter_id);
+        CHECK(Contains(leaf_text, f + ": " + orders->pipeline.input_schema.columns[in.scan_column].name +
+                                      " (file column " + std::to_string(in.file_column) + ") ← Stage #" +
+                                      std::to_string(in.source_stage) + (in.prune ? " [PRUNE]" : "") + "\n"));
+        const std::string producer_text = plan->stages[in.source_stage]->ToString("");
+        CHECK(Contains(producer_text, "dynamic filters produced:\n"));
+        CHECK(Contains(producer_text, f + "\n"));
     }
 }
 
@@ -1312,7 +1656,7 @@ TEST_CASE("dynamic filter: prune mode is decided per filter") {
     con.Query("INSERT INTO items VALUES (1, 'x'), (3, 'y')");
     auto plan = BuildPhysicalPlan(con, "SELECT o.o_id, c.name, i.label FROM plume_remote('remote_orders') o "
                                        "JOIN customers c ON o.cust = c.cust "
-                                       "JOIN items i ON o.o_id = i.item", {}, Cfg(true))
+                                       "JOIN items i ON o.o_id = i.item", Cfg(true))
                     .unwrap();
     const LeafStage *orders = FindLeaf(*plan, "remote_orders");
     CHECK(orders->dynamic_filter_inputs.size() == 2);
@@ -1325,7 +1669,7 @@ TEST_CASE("dynamic filter: prune mode is decided per filter") {
     CHECK(!o_id->prune);
     CHECK(orders->PrunesByDynFilter());
 
-    auto comp = dandelion::BuildDandelionComposition(con, *plan, "DF", Cfg(true)).unwrap();
+    auto comp = BuildDandelionComposition(con, *plan, "DF", Cfg(true)).unwrap();
     // pq_prepare waits only for the pruning filter's producer, pq_stage for both.
     CHECK(Contains(comp.dsl, "url = anyKeyed url_" + std::to_string(orders->idx) + ", dynFilter = all dfltr_" +
                                  std::to_string(cust->source_stage) + ")"));
@@ -1371,8 +1715,8 @@ struct DynFilterParquetDb {
     // Runs `sql` (over plume_remote('pq_orders')) through the mock runtime and checks the result
     // against DuckDB running it over read_parquet. Returns the plan and the runtime for inspection.
     std::pair<std::unique_ptr<PhysicalPlan>, std::unique_ptr<MockRuntime>> ExpectMatch(
-            const std::string &sql, const ConverterConfig &cfg = Cfg(true)) {
-        auto plan = BuildPhysicalPlan(con, sql, *catalog, cfg).unwrap();
+            const std::string &sql, const PlannerConfig &cfg = Cfg(true)) {
+        auto plan = BuildPhysicalPlan(con, sql, cfg).unwrap();
         auto runtime = std::make_unique<MockRuntime>(con);
         auto plume_rows = PlumeRows(runtime->Run(*plan));
         std::string duck_sql = sql;
@@ -1470,7 +1814,7 @@ TEST_CASE("dynamic filter e2e: transitive keys filter a scan that never meets th
         auto [plan, runtime] = t.ExpectMatch(sql);
         std::vector<const LeafStage *> scans;
         for (auto &s : plan->stages) {
-            if (s->IsLeaf() && static_cast<const LeafStage &>(*s).data_source->name == "pq_orders") {
+            if (s->IsLeaf() && static_cast<const LeafStage &>(*s).scan->data_source->name == "pq_orders") {
                 scans.push_back(static_cast<const LeafStage *>(s.get()));
             }
         }
@@ -1499,7 +1843,7 @@ TEST_CASE("dynamic filter e2e: a filtered scan passes the filter on through anot
     auto [plan, runtime] = t.ExpectMatch(sql);
     const LeafStage *a = nullptr, *b = nullptr;
     for (auto &s : plan->stages) {
-        if (s->IsLeaf() && static_cast<const LeafStage &>(*s).data_source->name == "pq_orders") {
+        if (s->IsLeaf() && static_cast<const LeafStage &>(*s).scan->data_source->name == "pq_orders") {
             auto *leaf = static_cast<const LeafStage *>(s.get());
             (OnlyDynFilter(leaf).file_column == 1 ? a : b) = leaf;
         }
@@ -1532,7 +1876,7 @@ TEST_CASE("dynamic filter e2e: a parallel producer's filter items are combined b
     CHECK(runtime->DynamicFilterOutputs(in.source_stage)[0].identifier == exec::DynamicFilterIdent(in.filter_id));
     CHECK(RowCount(runtime->StageOutput(orders->idx)) == 300);
 
-    auto comp = dandelion::BuildDandelionComposition(t.con, *plan, "DF", cfg).unwrap();
+    auto comp = BuildDandelionComposition(t.con, *plan, "DF", cfg).unwrap();
     const std::string src = std::to_string(in.source_stage);
     CHECK(Contains(comp.dsl, "function plume_df_combine (dynFilter) => (combDynFilter"));
     CHECK(Contains(comp.dsl, "dfltr_" + src + " = dynFilter"));
@@ -1558,15 +1902,14 @@ TEST_CASE("dynamic filter: dropped when the probe scan is shared with another co
     CHECK(CountDynamicFilterBuilds(*plan) == 0);
 }
 
-TEST_CASE("dynamic filter: disabled via ConverterConfig -> leaf isn't marked") {
+TEST_CASE("dynamic filter: disabled via PlannerConfig -> leaf isn't marked") {
     duckdb::DuckDB db(nullptr);
     auto con = MakeRemoteJoinDb(db, /*orders_cardinality=*/1'000'000);
-    ConverterConfig cfg;
+    PlannerConfig cfg;
     cfg.dynamic_filter = false;
     auto plan = BuildPhysicalPlan(con,
                                   "SELECT o.o_id, c.name FROM plume_remote('remote_orders') o "
-                                  "JOIN customers c ON o.cust = c.cust",
-                                  {}, cfg)
+                                  "JOIN customers c ON o.cust = c.cust", cfg)
                     .unwrap();
 
     const LeafStage *orders = FindLeaf(*plan, "remote_orders");
@@ -1580,12 +1923,11 @@ TEST_CASE("dynamic filter: build side too large relative to the probe -> not att
     // The probe (remote_orders) is only 10 rows; customers' 2 rows are not <= 10 * 0.2 = 2...
     // make it unambiguous by using a threshold no real cardinality clears.
     auto con = MakeRemoteJoinDb(db, /*orders_cardinality=*/10);
-    ConverterConfig cfg;
+    PlannerConfig cfg;
     cfg.dynamic_filter_selectivity_threshold = 0.0; // nothing clears this but an empty build side
     auto plan = BuildPhysicalPlan(con,
                                   "SELECT o.o_id, c.name FROM plume_remote('remote_orders') o "
-                                  "JOIN customers c ON o.cust = c.cust",
-                                  {}, cfg)
+                                  "JOIN customers c ON o.cust = c.cust", cfg)
                     .unwrap();
 
     const LeafStage *orders = FindLeaf(*plan, "remote_orders");
@@ -1596,7 +1938,7 @@ TEST_CASE("dynamic filter: not attached for a join that keeps unmatched probe ro
     duckdb::DuckDB db(nullptr);
     auto con = MakeRemoteJoinDb(db, /*orders_cardinality=*/1'000'000);
     auto plan = BuildPhysicalPlan(con, "SELECT o.o_id, c.name FROM plume_remote('remote_orders') o "
-                                       "LEFT JOIN customers c ON o.cust = c.cust", {}, Cfg(true))
+                                       "LEFT JOIN customers c ON o.cust = c.cust", Cfg(true))
                     .unwrap();
 
     const LeafStage *orders = FindLeaf(*plan, "remote_orders");
@@ -1608,7 +1950,7 @@ TEST_CASE("dynamic filter: not attached when the probe side isn't a remote parqu
     duckdb::DuckDB db(nullptr);
     auto con = MakeDb(db);
     auto plan = BuildPhysicalPlan(con, "SELECT o.o_id, c.name FROM orders o JOIN customers c "
-                                       "ON o.cust = c.c_id", {}, Cfg(true))
+                                       "ON o.cust = c.c_id", Cfg(true))
                     .unwrap();
     CHECK(CountDynamicFilterBuilds(*plan) == 0);
 }
@@ -1725,7 +2067,7 @@ TEST_CASE("structure: an aggregate over a keyed join on its group key is fused i
     duckdb::DuckDB db(nullptr);
     auto con = MakeDb(db);
     const char *sql = "SELECT c_id, count(*), sum(amount) FROM orders JOIN customers ON cust = c_id GROUP BY c_id";
-    auto plan = BuildPhysicalPlan(con, sql, {}, Cfg(true, /*max_splits=*/4, /*target_rows_per_split=*/1)).unwrap();
+    auto plan = BuildPhysicalPlan(con, sql, Cfg(true, /*max_splits=*/4, /*target_rows_per_split=*/1)).unwrap();
 
     CHECK(CountOps(*plan, exec::OpType::AGGREGATE) == 1); // no partial + combine
     size_t join_stages = 0;
@@ -1773,4 +2115,323 @@ TEST_CASE("e2e: aggregates over outer joins group the NULL-extended keys correct
     }
 }
 
+// Aggregates DuckDB binds through a bind callback (min/max over every type, sum/avg over DECIMAL)
+// or swaps for sum_no_overflow from statistics run as the very kernels DuckDB would run, NULLs and
+// grouped + ungrouped included, with and without pre-aggregation.
+TEST_CASE("e2e: bound aggregates across types (pre-aggregate on and off)") {
+    duckdb::DuckDB db(nullptr);
+    duckdb::Connection con(db);
+    con.Query("CREATE TABLE t(g VARCHAR, i INTEGER, b BIGINT, d4 DECIMAL(9,2), d8 DECIMAL(18,3), "
+              "d16 DECIMAL(30,4), f DOUBLE, s VARCHAR, dt DATE)");
+    con.Query("INSERT INTO t VALUES "
+              "('x', 1, 10, 1.25, 100.125, 12345678901234.5678, 0.5, 'banana', DATE '2024-03-01'), "
+              "('x', -7, 20, 3.50, -2.500, -1.0001, 1.25, 'a long string that is not inlined', DATE '2023-12-31'), "
+              "('y', 4, NULL, NULL, 7.000, 3.3333, NULL, NULL, NULL), "
+              "('y', NULL, 40, 9.99, NULL, NULL, -3.0, 'cherry', DATE '2025-01-15'), "
+              "('z', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)");
+    const std::string aggs = "min(i), max(i), sum(i), avg(i), min(b), max(b), sum(b), "
+                             "min(d4), max(d4), sum(d4), avg(d4), sum(d8), avg(d8), sum(d16), avg(d16), "
+                             "min(f), max(f), min(s), max(s), min(dt), max(dt), count(s)";
+    for (bool pa : {true, false}) {
+        ExpectMatch(con, "SELECT g, " + aggs + " FROM t GROUP BY g", /*ordered=*/false, {}, pa);
+        ExpectMatch(con, "SELECT " + aggs + " FROM t", /*ordered=*/false, {}, pa);
+    }
+}
+
+// Statistics on a local table prove sum(INTEGER) cannot overflow an int64, so DuckDB binds
+// sum_no_overflow; the plan keeps that name so the stage runs the int64 kernel too.
+TEST_CASE("structure: sum_no_overflow survives into the plan") {
+    duckdb::DuckDB db(nullptr);
+    duckdb::Connection con(db);
+    con.Query("CREATE TABLE t(g INTEGER, i INTEGER)");
+    con.Query("INSERT INTO t VALUES (1, 5), (1, 6), (2, 7)");
+    for (bool pa : {true, false}) {
+        auto plan = BuildPhysicalPlan(con, "SELECT g, sum(i) FROM t GROUP BY g", Cfg(pa)).unwrap();
+        bool found = false;
+        for (const auto &stage : plan->stages) {
+            for (const auto &op : stage->pipeline.operators) {
+                if (op->type != exec::OpType::AGGREGATE) {
+                    continue;
+                }
+                for (const auto &spec : static_cast<const exec::AggregateTemplate &>(*op).aggregates) {
+                    found = found || spec.func_name == "sum_no_overflow";
+                }
+            }
+        }
+        CHECK(found);
+        ExpectMatch(con, "SELECT g, sum(i) FROM t GROUP BY g", /*ordered=*/false, {}, pa);
+    }
+}
+
+// A real parquet source's footer statistics (DECIMAL and DATE bounds included) and its exact row
+// count reach DuckDB's optimizer, so it proves the sums cannot overflow an int64 and binds
+// sum_no_overflow; the stages then run that kernel and the result still matches DuckDB.
+TEST_CASE("e2e: remote parquet stats enable sum_no_overflow") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "plume_test_remote_stats";
+    fs::create_directories(dir);
+    const std::string path = (dir / "t.parquet").string();
+    duckdb::DuckDB db(nullptr);
+    duckdb::Connection con(db);
+    CHECK(!con.Query("COPY (SELECT (range % 7)::INTEGER AS g, (range - 500)::INTEGER AS i, "
+                     "((range % 1000) / 100)::DECIMAL(9,2) AS d9, (range * 1.25)::DECIMAL(18,2) AS d18, "
+                     "DATE '2024-01-01' + (range % 365)::INTEGER AS dt FROM range(5000)) TO '" + path +
+                     "' (FORMAT PARQUET, ROW_GROUP_SIZE 1024)")->HasError());
+
+    auto src = CreateRemoteParquetSource("pq_stats", {"file://" + path});
+    RemoteResolver resolver(AutoFetcher(), 2);
+    CHECK(src->Resolve(resolver).is_ok());
+    CHECK(resolver.Execute().is_ok());
+    CHECK(src->col_stats.size() == 5);
+    CHECK(src->col_stats[2].has_min && src->col_stats[2].min_value == duckdb::Value::DECIMAL(0, 9, 2));
+    CHECK(src->col_stats[3].has_max && src->col_stats[3].max_value.type() == duckdb::LogicalType::DECIMAL(18, 2));
+    CHECK(src->col_stats[4].has_min && src->col_stats[4].min_value == duckdb::Value::DATE(2024, 1, 1));
+
+    auto catalog = std::make_shared<SourceCatalog>();
+    CHECK(catalog->Add(src).is_ok());
+    auto registry = duckdb::make_shared_ptr<PlumeRemoteInfo>();
+    registry->catalog = catalog;
+    RegisterPlumeRemote(con, std::move(registry));
+
+    const std::string body = "g, sum(i), sum(d9), sum(d18), avg(d18), min(dt), max(dt) FROM %s "
+                             "WHERE dt >= DATE '2024-03-01' GROUP BY g";
+    auto with = [&](const std::string &from) { return duckdb::StringUtil::Format("SELECT " + body, from); };
+    for (bool pa : {true, false}) {
+        auto plan = BuildPhysicalPlan(con, with("plume_remote('pq_stats')"), Cfg(pa)).unwrap();
+        size_t no_overflow = 0;
+        for (const auto &stage : plan->stages) {
+            for (const auto &op : stage->pipeline.operators) {
+                if (op->type != exec::OpType::AGGREGATE) {
+                    continue;
+                }
+                for (const auto &spec : static_cast<const exec::AggregateTemplate &>(*op).aggregates) {
+                    no_overflow += spec.func_name == "sum_no_overflow";
+                }
+            }
+        }
+        CHECK(no_overflow == 3); // sum(i), sum(d9), sum(d18); avg's partial sum is Plume's own
+
+        MockRuntime runtime(con);
+        auto plume_rows = PlumeRows(runtime.Run(*plan));
+        auto duck_rows = DuckRows(con, with("read_parquet('" + path + "')"));
+        std::sort(plume_rows.begin(), plume_rows.end());
+        std::sort(duck_rows.begin(), duck_rows.end());
+        CHECK(plume_rows == duck_rows);
+    }
+    fs::remove_all(dir);
+}
+
+// Grouping by wide, mixed keys (long and short strings, NULLs, decimals, dates, -0.0 vs 0.0) into
+// more groups than one output chunk holds, single- and two-phase, with and without splits.
+TEST_CASE("e2e: group by wide mixed keys, many groups") {
+    duckdb::DuckDB db(nullptr);
+    duckdb::Connection con(db);
+    con.Query("CREATE TABLE w AS SELECT i, "
+              "CASE WHEN i % 11 = 0 THEN NULL ELSE i % 3001 END AS k1, "
+              "CASE WHEN i % 13 = 0 THEN NULL ELSE 'customer#' || lpad((i % 3001)::VARCHAR, 9, '0') || "
+              "  repeat('x', (i % 3001) % 40) END AS name, "
+              "CASE WHEN i % 3 = 0 THEN 'ab' ELSE 'cd' END AS short, "
+              "((i % 3001) * 1.25)::DECIMAL(15,2) AS bal, DATE '2020-01-01' + (i % 7)::INTEGER AS dt, "
+              "CASE WHEN i % 2 = 0 THEN 0.0::DOUBLE ELSE -0.0::DOUBLE END AS z, "
+              "(i * 0.5)::DECIMAL(12,2) AS v FROM range(30000) t(i)");
+    for (const char *sql : {"SELECT k1, name, short, bal, dt, z, sum(v), count(*), min(name) FROM w "
+                            "GROUP BY k1, name, short, bal, dt, z",
+                            "SELECT name, count(*), max(v) FROM w GROUP BY name",
+                            "SELECT short, k1 IS NULL AS n, avg(v) FROM w GROUP BY short, n",
+                            // DISTINCT dedup over long/NULL strings, many values, per group and global
+                            "SELECT short, count(DISTINCT name), count(DISTINCT k1), sum(DISTINCT bal), count(*) "
+                            "FROM w GROUP BY short",
+                            "SELECT dt, count(DISTINCT z), count(DISTINCT name), sum(DISTINCT v) FROM w GROUP BY dt",
+                            "SELECT count(DISTINCT name), count(DISTINCT i), sum(DISTINCT bal) FROM w"}) {
+        for (bool pa : {true, false}) {
+            for (uint32_t splits : {1u, 4u}) {
+                ExpectMatch(con, sql, /*ordered=*/false, {}, pa, splits, /*target_rows_per_split=*/1 << 12);
+            }
+        }
+    }
+}
+
+TEST_CASE("e2e: hash join kinds over duplicate, NULL and long string keys") {
+    duckdb::DuckDB db(nullptr);
+    duckdb::Connection con(db);
+    // b: key 0 has a chain longer than a vector (3000 rows), NULL keys, long string payloads/keys.
+    con.Query("CREATE TABLE b AS SELECT CASE WHEN i < 3000 THEN 0 WHEN i % 17 = 0 THEN NULL ELSE i % 700 END AS k, "
+              "'build-row-' || lpad(i::VARCHAR, 6, '0') || repeat('y', i % 30) AS s, i AS v, "
+              "CASE WHEN i % 5 = 0 THEN NULL ELSE 'key-' || (i % 50)::VARCHAR || repeat('z', 20) END AS sk "
+              "FROM range(6000) t(i)");
+    con.Query("CREATE TABLE p AS SELECT CASE WHEN i % 13 = 0 THEN NULL WHEN i < 3 THEN 0 ELSE i % 900 END AS k, "
+              "i * 3 AS v, CASE WHEN i % 7 = 0 THEN NULL ELSE 'key-' || (i % 60)::VARCHAR || repeat('z', 20) END AS sk "
+              "FROM range(5000) t(i)");
+    for (const char *sql : {
+             "SELECT p.k, p.v, b.s, b.v FROM p JOIN b ON p.k = b.k",
+             "SELECT p.k, p.v, b.s FROM p LEFT JOIN b ON p.k = b.k",
+             "SELECT p.k, p.v, b.s FROM p FULL OUTER JOIN b ON p.k = b.k",
+             "SELECT p.v, b.v FROM b RIGHT JOIN p ON p.k = b.k",
+             "SELECT p.v FROM p WHERE p.k IN (SELECT k FROM b)",
+             "SELECT p.v FROM p WHERE p.k NOT IN (SELECT k FROM b)",
+             "SELECT p.v FROM p WHERE p.k NOT IN (SELECT k FROM b WHERE k IS NOT NULL)",
+             "SELECT p.v FROM p WHERE p.k NOT IN (SELECT k FROM b WHERE v < 0)",       // empty build side
+             "SELECT p.v, p.k IN (SELECT k FROM b WHERE k IS NULL) FROM p",            // only NULL build keys
+             "SELECT p.v FROM p WHERE NOT EXISTS (SELECT 1 FROM b WHERE b.k = p.k)",
+             "SELECT b.v FROM b WHERE EXISTS (SELECT 1 FROM p WHERE p.k = b.k)",
+             "SELECT b.v FROM b WHERE NOT EXISTS (SELECT 1 FROM p WHERE p.k = b.k)",
+             // residuals
+             "SELECT p.v, b.v FROM p JOIN b ON p.k = b.k AND b.v > p.v + 2000",
+             "SELECT p.v, b.v FROM p LEFT JOIN b ON p.k = b.k AND b.v < p.v",
+             "SELECT p.v, b.v FROM p FULL OUTER JOIN b ON p.k = b.k AND b.v < p.v",
+             "SELECT p.v FROM p WHERE EXISTS (SELECT 1 FROM b WHERE b.k = p.k AND b.v > p.v)",
+             "SELECT p.v FROM p WHERE NOT EXISTS (SELECT 1 FROM b WHERE b.k = p.k AND b.v > p.v)",
+             // composite and string keys, NULL-matching keys
+             "SELECT p.v, b.v FROM p JOIN b ON p.sk = b.sk AND p.k = b.k",
+             "SELECT p.v, b.s FROM p LEFT JOIN b ON p.sk = b.sk",
+             "SELECT p.v, b.v FROM p JOIN b ON p.sk IS NOT DISTINCT FROM b.sk AND p.k = b.k",
+             // correlated subqueries (DELIM joins, NOT DISTINCT FROM on the correlated column)
+             "SELECT p.k, p.v, (SELECT count(*) FROM b WHERE b.k = p.k) FROM p",
+             "SELECT p.sk, (SELECT max(b.v) FROM b WHERE b.sk = p.sk) FROM p",
+             "SELECT p.v FROM p WHERE p.v > (SELECT avg(b.v) FROM b WHERE b.k = p.k)",
+         }) {
+        for (uint32_t splits : {1u, 4u}) {
+            ExpectMatch(con, sql, /*ordered=*/false, {}, /*pre_aggregate=*/true, splits,
+                        /*target_rows_per_split=*/1 << 11);
+        }
+    }
+}
+
 int main() { return plume_test::RunAll(); }
+
+TEST_CASE("e2e: set operations (UNION [ALL], INTERSECT, EXCEPT), serial and split") {
+    duckdb::DuckDB db(nullptr);
+    auto con = MakeDb(db);
+    for (const char *sql : {
+             "SELECT cust, region FROM orders UNION ALL SELECT c_id, name FROM customers",
+             "SELECT cust FROM orders UNION SELECT c_id FROM customers",
+             "SELECT cust FROM orders UNION ALL SELECT c_id FROM customers UNION ALL SELECT t_id FROM tiers",
+             "SELECT cust FROM orders UNION ALL SELECT cust FROM orders",
+             "SELECT cust FROM orders INTERSECT SELECT c_id FROM customers",
+             "SELECT cust FROM orders EXCEPT SELECT c_id FROM customers",
+             "SELECT region, count(*) FROM (SELECT region FROM orders WHERE amount > 20 "
+             "UNION ALL SELECT name FROM customers) t GROUP BY region",
+         }) {
+        ExpectMatch(con, sql, /*ordered=*/false);
+        ExpectMatch(con, sql, /*ordered=*/false, {}, /*pre_aggregate=*/true, /*max_splits=*/4,
+                    /*target_rows_per_split=*/2);
+    }
+}
+
+TEST_CASE("e2e: DISTINCT and DISTINCT ON") {
+    duckdb::DuckDB db(nullptr);
+    auto con = MakeDb(db);
+    ExpectMatch(con, "SELECT DISTINCT region FROM orders", false);
+    ExpectMatch(con, "SELECT DISTINCT cust, region FROM orders", false, {}, true, 4, 2);
+    ExpectMatch(con, "SELECT count(*) FROM (SELECT DISTINCT cust FROM orders) t", false, {}, true, 4, 2);
+    // every region has a single value of the non-key column here, so any pick is deterministic
+    ExpectMatch(con, "SELECT DISTINCT ON (tier) tier, tier * 2 FROM customers", false);
+}
+
+TEST_CASE("e2e: ROLLUP / GROUPING SETS / CUBE with GROUPING()") {
+    duckdb::DuckDB db(nullptr);
+    auto con = MakeDb(db);
+    for (const char *sql : {
+             "SELECT region, cust, sum(amount), count(*) FROM orders GROUP BY ROLLUP (region, cust)",
+             "SELECT region, cust, avg(amount), grouping(region), grouping(region, cust) "
+             "FROM orders GROUP BY CUBE (region, cust)",
+             "SELECT region, cust, max(amount) FROM orders GROUP BY GROUPING SETS ((region), (cust), ())",
+         }) {
+        ExpectMatch(con, sql, /*ordered=*/false, {}, /*pre_aggregate=*/true);
+        ExpectMatch(con, sql, /*ordered=*/false, {}, /*pre_aggregate=*/false);
+        ExpectMatch(con, sql, /*ordered=*/false, {}, /*pre_aggregate=*/true, 4, 2);
+    }
+}
+
+TEST_CASE("e2e: window functions") {
+    duckdb::DuckDB db(nullptr);
+    auto con = MakeDb(db);
+    for (const char *sql : {
+             "SELECT o_id, region, sum(amount) OVER (PARTITION BY region) FROM orders",
+             "SELECT o_id, avg(amount) OVER (PARTITION BY cust), count(*) OVER () FROM orders",
+             "SELECT o_id, rank() OVER (PARTITION BY region ORDER BY amount DESC), "
+             "dense_rank() OVER (ORDER BY cust), row_number() OVER (PARTITION BY cust ORDER BY o_id) FROM orders",
+             "SELECT o_id, sum(amount) OVER (PARTITION BY region ORDER BY o_id "
+             "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM orders",
+             "SELECT o_id, max(amount) OVER (ORDER BY cust) FROM orders", // RANGE frame: peers included
+             "SELECT region, sum(amount), rank() OVER (ORDER BY sum(amount) DESC) FROM orders GROUP BY region",
+         }) {
+        ExpectMatch(con, sql, /*ordered=*/false);
+        ExpectMatch(con, sql, /*ordered=*/false, {}, /*pre_aggregate=*/true, 4, 2);
+    }
+}
+
+TEST_CASE("e2e: string concatenation") {
+    duckdb::DuckDB db(nullptr);
+    auto con = MakeDb(db);
+    ExpectMatch(con, "SELECT concat('r:', region, NULL), region || '-' || o_id::VARCHAR FROM orders", false);
+}
+
+TEST_CASE("e2e: global aggregate over an empty intermediate result") {
+    duckdb::DuckDB db(nullptr);
+    auto con = MakeDb(db);
+    ExpectMatch(con, "SELECT count(*), sum(amount) FROM orders WHERE amount > 1000", false);
+    ExpectMatch(con, "SELECT count(*) FROM orders o, customers c WHERE o.cust = c.c_id AND c.tier > 10", false,
+                {}, true, 4, 2);
+}
+
+TEST_CASE("e2e: stages that must run on an empty input (optional bindings)") {
+    duckdb::DuckDB db(nullptr);
+    duckdb::Connection con(db);
+    con.Query("CREATE TABLE p AS SELECT i % 50 AS k, i AS v FROM range(3000) t(i)");
+    con.Query("CREATE TABLE e (k BIGINT, v BIGINT)");
+    for (const char *sql : {
+             "SELECT count(*), sum(v) FROM e",
+             "SELECT count(*) FROM p WHERE v < 0",
+             "SELECT p.k, p.v, e.v FROM p LEFT JOIN e ON p.k = e.k",
+             "SELECT p.k, e.v FROM e RIGHT JOIN p ON p.k = e.k",
+             "SELECT p.k, e.v FROM p FULL OUTER JOIN e ON p.k = e.k",
+             "SELECT p.v FROM p WHERE NOT EXISTS (SELECT 1 FROM e WHERE e.k = p.k)",
+             "SELECT p.v FROM p WHERE p.k NOT IN (SELECT k FROM e)",
+             "SELECT p.k, (SELECT count(*) FROM e WHERE e.k = p.k) FROM p",
+             "SELECT p.k, e.v FROM p JOIN e ON p.k = e.k",                // nothing to run
+             "SELECT count(*) FROM p JOIN e ON p.k = e.k",                 // ...but the count must
+         }) {
+        for (uint32_t splits : {1u, 4u}) {
+            ExpectMatch(con, sql, /*ordered=*/false, {}, /*pre_aggregate=*/true, splits,
+                        /*target_rows_per_split=*/1 << 9);
+        }
+    }
+
+    // Only the inputs a stage can run without are bound `optional`.
+    auto opts = [&con](const std::string &sql) {
+        auto plan = BuildPhysicalPlan(con, sql).unwrap();
+        auto comp = BuildDandelionComposition(con, *plan, "q", PlannerConfig{}).unwrap();
+        size_t n = 0;
+        for (size_t pos = comp.dsl.find("optional"); pos != std::string::npos;
+             pos = comp.dsl.find("optional", pos + 1)) {
+            n++;
+        }
+        return n;
+    };
+    CHECK(opts("SELECT p.k, e.v FROM p JOIN e ON p.k = e.k") == 0);
+    CHECK(opts("SELECT count(*), sum(v) FROM e") == 2); // partial + final aggregate
+    CHECK(opts("SELECT p.k, e.v FROM p LEFT JOIN e ON p.k = e.k") == 1);
+}
+
+TEST_CASE("DetectFileSources: a FROM list continues after a JOIN ... ON (...)") {
+    duckdb::DuckDB db(nullptr);
+    duckdb::Connection con(db);
+    auto count = [](const std::string &s, const std::string &needle) {
+        size_t n = 0;
+        for (size_t pos = s.find(needle); pos != std::string::npos; pos = s.find(needle, pos + 1)) {
+            n++;
+        }
+        return n;
+    };
+    const std::string sql = "SELECT a, b FROM 'http://h/a.parquet' AS x "
+                            "LEFT OUTER JOIN 'http://h/b.parquet' AS y ON (x.k = y.k AND x.j = y.j), "
+                            "'http://h/c.parquet' AS z "
+                            "WHERE x.a IN (SELECT a FROM 'http://h/d.parquet' d, 'http://h/e.parquet' e) "
+                            "AND z.b = 'http://h/not_a_source.parquet'";
+    auto rewritten = DetectFileSources(con, sql).unwrap();
+    CHECK(count(rewritten, "plume_remote(") == 5);
+    CHECK(count(rewritten, "'http://h/not_a_source.parquet'") == 1);
+    CHECK(count(rewritten, "plume_remote('http://h/not_a_source.parquet')") == 0);
+}
+

@@ -206,7 +206,7 @@ Result<std::optional<InputItem>> GetOptionalInputSingleton(size_t set_idx) {
     return std::make_optional(InputItem{std::move(buffer), itm.path, itm.key});
 }
 
-void AddOutput(const std::string &ident, size_t set_idx, DataBuffer buffer, size_t key) {
+void AddOutput(const std::string &ident, size_t set_idx, DataBuffer buffer, size_t key, uint64_t /*rows*/) {
     if (set_idx >= g_outputs.size()) {
         g_outputs.resize(set_idx+1, {});
     }
@@ -226,6 +226,15 @@ void AddOutput(const std::string &ident, size_t set_idx, DataBuffer buffer, size
     } catch (const std::exception& e) {
         std::cerr << "Error adding output: " << e.what() << std::endl;
     }
+}
+
+Result<std::vector<SetMetadata>> GetSetMetadataInputs() {
+    return Error("Set metadata inputs are not supported outside Dandelion.", ErrorKind::NotImplemented);
+}
+
+void AddMetaOutput(DataBuffer buffer) {
+    std::ofstream out_file("meta.dwf", std::ios::out | std::ios::binary | std::ios::trunc);
+    out_file.write((char *)buffer.data(), static_cast<std::streamsize>(buffer.size()));
 }
 
 } // namespace plume::abi

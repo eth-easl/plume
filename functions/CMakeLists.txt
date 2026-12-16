@@ -59,6 +59,13 @@ plume_function(plume_df_combine
   src/functions/df_combine.cpp
   src/util/dynamic_filter.cpp)
 
+# The Dandelion ABI backend has no metafunction support yet.
+if(NOT PLUME_PLATFORM_DANDELION)
+  plume_function(plume_planner
+    src/bin/plume_planner.cpp
+    src/functions/planner.cpp)
+endif()
+
 # ---------------------------------------------------------------------------
 #  Tests
 # ---------------------------------------------------------------------------

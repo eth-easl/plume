@@ -183,6 +183,16 @@ void DynamicFilterBuildTemplate::Serialize(duckdb::Serializer &s) const {
     s.WriteProperty(105, "filter_id", filter_id);
 }
 
+std::string DynamicFilterBuildTemplate::ToString(const Schema *s) const {
+    const std::string col_str = (s && column < s->columns.size()) ? s->columns[column].name 
+                                                                  : "#" + std::to_string(column);
+    return "DYNAMIC_FILTER_BUILD { filter: " + std::to_string(filter_id) + 
+           ", column: " + col_str + 
+           ", max_values: " + std::to_string(max_values) + 
+           ", bloom_bits: " + std::to_string(bloom_bits) + " }";
+
+}
+
 //===----------------------------------------------------------------------===//
 // DynamicFilterProbe
 //===----------------------------------------------------------------------===//

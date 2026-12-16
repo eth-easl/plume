@@ -28,6 +28,8 @@ enum class OpType : uint8_t {
     JOIN = 6,
     TOP_N = 7, // fused ORDER BY + LIMIT
     DYNAMIC_FILTER_BUILD = 8,
+    EXPAND = 9, // one output row per projection list per input row (grouping sets)
+    WINDOW = 10,
 };
 
 // Parent class, inherited by all specific operator templates.
@@ -39,6 +41,10 @@ struct OperatorTemplate {
 
     virtual bool Equals(const OperatorTemplate &other) const = 0;
     virtual void Serialize(duckdb::Serializer &s) const = 0;
+
+    virtual Schema SchemaAfter(Schema s) const;
+    virtual std::string ToString(const Schema *s = nullptr) const;
+    
     static std::shared_ptr<OperatorTemplate> DeserializeOperator(OpType type, duckdb::Deserializer &d);
 };
 

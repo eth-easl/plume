@@ -2,7 +2,7 @@
 #include "plume/catalog/plume_remote.hpp"
 #include "plume/execution/pipeline.hpp"
 #include "plume/parser/compile.hpp"
-#include "plume/parser/physical_plan.hpp"
+#include "plume/plan/physical_plan.hpp"
 
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
@@ -18,6 +18,7 @@
 using namespace plume;
 using namespace plume::catalog;
 using namespace plume::parser;
+using namespace plume::plan;
 
 namespace {
 
@@ -25,7 +26,7 @@ ubench::UbSourceKind MapKind(const Stage &stage) {
     if (!stage.IsLeaf()) {
         return ubench::UbSourceKind::STAGE_OUTPUT;
     }
-    switch (static_cast<const LeafStage &>(stage).data_source->type) {
+    switch (static_cast<const LeafStage &>(stage).scan->data_source->type) {
     case DataSourceType::LOCAL_TABLE:
         return ubench::UbSourceKind::TABLE_BLOCKS;
     case DataSourceType::REMOTE_CSV:
@@ -52,7 +53,7 @@ int main(int argc, char **argv) {
     std::string sql;
     std::string out_path = "query.ub";
     std::string name = "Query";
-    ConverterConfig config;
+    PlannerConfig config;
     size_t fetcher_threads = 10;
 
     for (int i = 1; i < argc; i++) {
@@ -173,7 +174,7 @@ int main(int argc, char **argv) {
 
         if (stage->IsLeaf()) {
             const auto &leaf = static_cast<const LeafStage &>(*stage);
-            if (leaf.data_source->type == DataSourceType::LOCAL_TABLE) {
+            if (leaf.scan->data_source->type == DataSourceType::LOCAL_TABLE) {
                 const auto *blocks = next_set("table blocks", us.id);
                 if (!blocks) {
                     return 1;
@@ -181,7 +182,7 @@ int main(int argc, char **argv) {
                 for (const auto &blk : *blocks) {
                     us.table_blocks.push_back(FromDataItem(blk));
                 }
-            } else if (leaf.data_source->type == DataSourceType::REMOTE_PARQUET && leaf.PrunesByDynFilter()) {
+            } else if (leaf.scan->data_source->type == DataSourceType::REMOTE_PARQUET && leaf.PrunesByDynFilter()) {
                 // Prune-mode dynamic-filter parquet leaves consume 3 sets (cfg/footer/url)
                 // and are prepared server-side via plume_pq_prepare at invocation time --
                 // there's no precomputed region/chunk-info for ubench to replay yet.
