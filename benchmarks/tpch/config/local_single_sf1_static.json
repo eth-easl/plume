@@ -8,7 +8,7 @@
     "tablePathPrefix": "http://127.0.0.1:7777/tpch1",
     "tablePathSuffix": ".parquet",
     "scaleFactor": "sf1",
-    "checksumFile": "~/tpch_data/tpch1_checksums.json",
+    "checksumFile": "~/plume/benchmarks/tpch/config/checksums.json",
 
     "dandelionUrl": "http://localhost:8080",
     "requestTimeout": 30,
@@ -19,5 +19,5 @@
     "dynamicFilter": true,
     "adaptive": false,
 
-    "benchmarkConfig": { "repetitions": 10 }
+    "benchmarkConfig": { "repetitions": 1 }
 }
