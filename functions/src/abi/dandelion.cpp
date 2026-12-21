@@ -165,9 +165,10 @@ void AddOutput(const std::string &ident, size_t set_idx, DataBuffer buffer, size
     out_buf.data = (void*)buffer.data();
     out_buf.data_len = buffer.size();
     out_buf.key = key;
-    // We let the platform carry the row count with the item. It will sum it per set and pass it to the 
-    // next planner invocation. 0 if unknown.
-    out_buf.logical_size = rows == kUndefinedRows ? 0 : rows;
+    // We let the platform carry the row count with the item. It will sum it per set and pass it to the
+    // next planner invocation. Stored as rows + 1, so that 0 (what the platform gives items without a
+    // logical size) means unknown and stays apart from an item with no rows.
+    out_buf.logical_size = rows == kUndefinedRows ? 0 : rows + 1;
 
     char *ident_buf = (char*)malloc(ident.size());
     memcpy((void*)ident_buf, ident.data(), ident.size());
@@ -198,9 +199,11 @@ Result<std::vector<SetMetadata>> GetSetMetadataInputs() {
         if (input.num_unknown_size == 0) {
             meta.num_bytes = input.known_size;
         }
-        // The summed row counts are carried as logical_size by the platform.
-        meta.num_rows = input.logical_size;
-        
+        if (input.num_unknown_size == 0 && input.logical_size >= input.num_items &&
+            input.logical_size != UINT64_MAX) {
+            meta.num_rows = input.logical_size - input.num_items;
+        }
+
         meta_sets.push_back(std::move(meta));
     }
     return meta_sets;
