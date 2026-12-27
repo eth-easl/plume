@@ -228,6 +228,7 @@ Result<size_t> Runner::BuildInvocation(const std::string &key, const std::string
     inv.name = key;
     inv.body = std::move(body);
     inv.composition_dsl = std::move(compiled.composition.dsl);
+    inv.sql = "-- " + key + ": " + sql_path + " (table placeholders resolved)\n" + sql;
     inv.planning_ms = planning_ms;
     if (checksum_file_) {
         inv.expected_checksum = checksum_file_->Find(checksum_query, checksum_scale_factor);
@@ -645,6 +646,20 @@ Result<void> Runner::ExportResults() {
         f << inv.composition_dsl;
     }
     LogInfo("Wrote ", invocations_.size(), " composition(s) (.ddsl) to ", config_.results_prefix);
+
+    // <name>.sql (the SQL each composition was compiled from, for debugging and the trace dashboard)
+    for (const auto &inv : invocations_) {
+        const std::string path = config_.results_prefix + "/" + inv.name + ".sql";
+        std::ofstream f(path, std::ios::trunc);
+        if (!f) {
+            return Error("Could not write query file '" + path + "'");
+        }
+        f << inv.sql;
+        if (!inv.sql.empty() && inv.sql.back() != '\n') {
+            f << '\n';
+        }
+    }
+    LogInfo("Wrote ", invocations_.size(), " query file(s) (.sql) to ", config_.results_prefix);
 
     // traces.plmt.gz (only if dandelion returned traces)
     if (traces_ && !traces_->Empty()) {
