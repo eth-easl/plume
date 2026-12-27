@@ -65,6 +65,7 @@ function cmake_build_and_install() {
     shift
     shift
     pushd "$src"
+    rm -rf _build # remove potential stale build folder from an earlier runs
     mkdir _build
     cd _build
     if has_command "ninja"; then
