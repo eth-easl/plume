@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace plume::bench {
@@ -35,6 +36,7 @@ class DandelionTraceCollector {
     static constexpr uint8_t kHasTs = 1u << 0;
     static constexpr uint8_t kHasData = 1u << 1;
     static constexpr uint8_t kHasMem = 1u << 2;
+    static constexpr uint8_t kHasPlans = 1u << 3;
     static constexpr uint32_t kNoParent = 0xFFFFFFFFu;
 
     struct DataEntry {
@@ -58,6 +60,8 @@ class DandelionTraceCollector {
         std::vector<Record> records;
         std::vector<uint64_t> ts;     // n_ts per record if kHasTs
         std::vector<DataEntry> data;  // n_data per record if kHasData
+        // (record index, composition DSL) of the invocations that carry a plan returned by a planner
+        std::vector<std::pair<uint32_t, std::string>> plans;
     };
 
     struct Query {

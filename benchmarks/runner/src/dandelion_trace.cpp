@@ -16,7 +16,10 @@ using json = nlohmann::json;
 
 namespace {
 
+// Version 3 adds the plans returned by planners (run flag HAS_PLANS); files without plans are
+// written as version 2.
 constexpr uint8_t kFormatVersion = 2;
+constexpr uint8_t kFormatVersionPlans = 3;
 constexpr uint8_t kTagQuery = 0x01;
 constexpr uint8_t kTagRun = 0x02;
 
@@ -249,6 +252,23 @@ Result<void> DandelionTraceCollector::AddTrace(const std::string &query, const s
         const uint32_t self_idx = static_cast<uint32_t>(run.records.size());
         run.records.push_back(rec);
 
+        // The composition a metafunction's planner returned (only on the plan's own invocation)
+        auto plan_it = inv.find("plan");
+        if (plan_it != inv.end()) {
+            if (!plan_it->is_string()) {
+                return Error("Trace field 'plan' is not a string.", ErrorKind::InvalidInput);
+            }
+            const std::string &plan = plan_it->get_ref<const std::string &>();
+            if (plan.size() > std::numeric_limits<uint32_t>::max()) {
+                return Error("Trace field 'plan' is too large.", ErrorKind::OutOfRange);
+            }
+            if (run.plans.size() >= std::numeric_limits<uint16_t>::max()) {
+                return Error("Trace contains too many plans.", ErrorKind::OutOfRange);
+            }
+            run.plans.emplace_back(self_idx, plan);
+            run.flags |= kHasPlans;
+        }
+
         auto children_it = inv.find("children");
         if (children_it == inv.end()) {
             return Ok();
@@ -282,9 +302,16 @@ Result<void> DandelionTraceCollector::ExportToFile(const std::string &path) cons
     const size_t n_ts = ts_names_.size();
     Writer w;
 
+    bool any_plans = false;
+    for (const auto &q : queries_) {
+        for (const auto &run : q.runs) {
+            any_plans = any_plans || (run.flags & kHasPlans);
+        }
+    }
+
     // header
     w.Raw("PLMT", 4);
-    w.U8(kFormatVersion);
+    w.U8(any_plans ? kFormatVersionPlans : kFormatVersion);
     w.U8(static_cast<uint8_t>(n_ts));
     for (const auto &name : ts_names_) {
         w.Str(name);
@@ -329,6 +356,14 @@ Result<void> DandelionTraceCollector::ExportToFile(const std::string &path) cons
                         w.U32(e.items);
                         w.U64(e.size);
                     }
+                }
+            }
+            if (run.flags & kHasPlans) {
+                w.U16(static_cast<uint16_t>(run.plans.size()));
+                for (const auto &[record, plan] : run.plans) {
+                    w.U32(record);
+                    w.U32(static_cast<uint32_t>(plan.size()));
+                    w.Raw(plan.data(), plan.size());
                 }
             }
         }
