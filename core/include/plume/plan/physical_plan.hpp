@@ -56,6 +56,8 @@ struct Stage {
     std::vector<DynamicFilterInput> dynamic_filter_inputs;
 
     std::string ToString() const;
+    // Annotates the stage's function application in the composition (see FunctionCall::note).
+    std::string Summary() const;
     const bool LeadsWithJoin() const { return type == StageType::JOIN; }
     const bool IsLeaf() const { return type == StageType::LEAF; }
     bool IsUnion() const { return type == StageType::UNION; }

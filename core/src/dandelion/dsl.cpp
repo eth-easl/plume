@@ -68,7 +68,13 @@ Input Each(std::string set) { return {"each", {std::move(set)}}; }
 Input AnyKeyed(std::string set) { return {"anyKeyed", {std::move(set)}}; }
 
 std::string FunctionCall::ToDSL() const {
-    std::string out = "  " + decl->name + " (";
+    std::string out;
+    if (!note.empty()) {
+        std::string line = note;
+        std::replace_if(line.begin(), line.end(), [](char c) { return c == '\n' || c == '\r'; }, ' ');
+        out += "  // " + line + "\n";
+    }
+    out += "  " + decl->name + " (";
     for (size_t i = 0; i < inputs.size(); i++) {
         out += (i ? ", " : "") + inputs[i].param + " = ";
         // A metafunction param binds exactly one set as a whole, the grammar has no mode for it.

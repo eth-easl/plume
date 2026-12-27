@@ -147,7 +147,7 @@ public:
             } else if (stage->input_stages.empty()) {
                 return Error("Non leaf stage has no input stages.", ErrorKind::RuntimeError);
             } else {
-                dsl_.calls.push_back(StageCall(*stage));
+                dsl_.calls.push_back(Noted(StageCall(*stage), stage->Summary()));
             }
         }
         if (remaining_ && client_) {
@@ -227,8 +227,9 @@ private:
             TRY(auto blocks, client_->TableBlocks(*leaf.scan));
             AddInputSet(data_var, std::move(blocks));
         }
-        dsl_.calls.push_back(PlumeStage(StageTemplVar(leaf.idx), Keyed(data_var, leaf.RunsOnEmptyInput(0)),
-                                        std::nullopt, OutVar(leaf.idx), DynFilterOut(leaf)));
+        dsl_.calls.push_back(Noted(PlumeStage(StageTemplVar(leaf.idx), Keyed(data_var, leaf.RunsOnEmptyInput(0)),
+                                              std::nullopt, OutVar(leaf.idx), DynFilterOut(leaf)),
+                                   leaf.Summary()));
         return Ok();
     }
 
@@ -248,9 +249,10 @@ private:
         if (leaf.ConsumesDynFilter()) {
             dyn_filters = DynFilters(leaf.DynFilterSourceStages());
         }
-        dsl_.calls.push_back(Http(Each(req_var), RemoteDataVar(leaf.idx)));
-        dsl_.calls.push_back(PlumePqStage(StageTemplVar(leaf.idx), Keyed(info_var), Keyed(RemoteDataVar(leaf.idx)),
-                                          std::move(dyn_filters), OutVar(leaf.idx), DynFilterOut(leaf)));
+        dsl_.calls.push_back(Noted(Http(Each(req_var), RemoteDataVar(leaf.idx)), FetchNote(leaf)));
+        dsl_.calls.push_back(Noted(PlumePqStage(StageTemplVar(leaf.idx), Keyed(info_var), Keyed(RemoteDataVar(leaf.idx)),
+                                                std::move(dyn_filters), OutVar(leaf.idx), DynFilterOut(leaf)),
+                                   leaf.Summary()));
         return Ok();
     }
 
@@ -283,8 +285,10 @@ private:
             AddInputSet(footer_var, std::move(footers.footers));
             AddInputSet(url_var, std::move(footers.urls));
         }
-        dsl_.calls.push_back(PlumePqPrepare(All(cfg_var), AnyKeyed(footer_var), AnyKeyed(url_var),
-                                            std::move(dyn_filters), info_var, req_var));
+        dsl_.calls.push_back(Noted(PlumePqPrepare(All(cfg_var), AnyKeyed(footer_var), AnyKeyed(url_var),
+                                                  std::move(dyn_filters), info_var, req_var),
+                                   "stage " + std::to_string(leaf.idx) + " · plan the regions to read of " +
+                                       leaf.scan->source->name));
         return Ok();
     }
 
@@ -295,10 +299,20 @@ private:
         TRY(auto inputs, BuildCSVStageInputs(*leaf.scan->source, projection, leaf.source_splits, config_.max_region_bytes));
         AddInputSet(info_var, std::move(inputs.chunk_info));
         AddInputSet(req_var, std::move(inputs.chunk_reqs));
-        dsl_.calls.push_back(Http(Each(req_var), RemoteDataVar(leaf.idx)));
-        dsl_.calls.push_back(PlumeCsvStage(StageTemplVar(leaf.idx), Keyed(info_var), Keyed(RemoteDataVar(leaf.idx)),
-                                           OutVar(leaf.idx), DynFilterOut(leaf)));
+        dsl_.calls.push_back(Noted(Http(Each(req_var), RemoteDataVar(leaf.idx)), FetchNote(leaf)));
+        dsl_.calls.push_back(Noted(PlumeCsvStage(StageTemplVar(leaf.idx), Keyed(info_var), Keyed(RemoteDataVar(leaf.idx)),
+                                                 OutVar(leaf.idx), DynFilterOut(leaf)),
+                                   leaf.Summary()));
         return Ok();
+    }
+
+    static FunctionCall Noted(FunctionCall call, std::string note) {
+        call.note = std::move(note);
+        return call;
+    }
+
+    static std::string FetchNote(const LeafStage &leaf) {
+        return "stage " + std::to_string(leaf.idx) + " · fetch " + leaf.scan->source->name;
     }
 
     FunctionCall StageCall(const Stage &stage) const {

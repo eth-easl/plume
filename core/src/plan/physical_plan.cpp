@@ -8,6 +8,7 @@
 #include "plume/execution/operators/limit.hpp"
 #include "plume/execution/operators/projection.hpp"
 #include "plume/execution/operators/sort.hpp"
+#include "plume/execution/operators/top_n.hpp"
 #include "plume/execution/operators/window.hpp"
 
 #include <algorithm>
@@ -147,6 +148,29 @@ static std::string FormatExpr(const ExprNode &e, const Schema *s) {
     }
 }
 
+// The schema after `op`, given the schema before it (FILTER / LIMIT / ORDER_BY / TOP_N keep it).
+static void AdvanceSchema(const exec::OperatorTemplate &op, Schema &current) {
+    switch (op.type) {
+    case exec::OpType::JOIN:
+        current = exec::JoinSchema(static_cast<const exec::JoinTemplate &>(op), current);
+        break;
+    case exec::OpType::PROJECTION:
+        current = exec::ProjectionSchema(static_cast<const exec::ProjectionTemplate &>(op).projections, current);
+        break;
+    case exec::OpType::AGGREGATE:
+        current = exec::AggregateSchema(static_cast<const exec::AggregateTemplate &>(op), current);
+        break;
+    case exec::OpType::EXPAND:
+        current = exec::ExpandSchema(static_cast<const exec::ExpandTemplate &>(op), current);
+        break;
+    case exec::OpType::WINDOW:
+        current = exec::WindowSchema(static_cast<const exec::WindowTemplate &>(op), current);
+        break;
+    default:
+        break;
+    }
+}
+
 // --- operator detail printing ---
 
 // Prints each pipeline operator on its own line with `prefix`, using `s` (the
@@ -276,35 +300,7 @@ static void PrintOperators(std::ostream &out, const exec::PipelineTemplate &pipe
 
         // Advance the display schema past this operator so the next one's
         // column references resolve against its actual input, not the stage's.
-        switch (op->type) {
-        case exec::OpType::JOIN: {
-            const auto *j = static_cast<const exec::JoinTemplate*>(op.get());
-            current = exec::JoinSchema(*j, current);
-            break;
-        }
-        case exec::OpType::PROJECTION: {
-            const auto *p = static_cast<const exec::ProjectionTemplate*>(op.get());
-            current = exec::ProjectionSchema(p->projections, current);
-            break;
-        }
-        case exec::OpType::AGGREGATE: {
-            const auto *a = static_cast<const exec::AggregateTemplate*>(op.get());
-            current = exec::AggregateSchema(*a, current);
-            break;
-        }
-        case exec::OpType::EXPAND: {
-            const auto *e = static_cast<const exec::ExpandTemplate*>(op.get());
-            current = exec::ExpandSchema(*e, current);
-            break;
-        }
-        case exec::OpType::WINDOW: {
-            const auto *w = static_cast<const exec::WindowTemplate*>(op.get());
-            current = exec::WindowSchema(*w, current);
-            break;
-        }
-        default:
-            break; // FILTER / LIMIT / ORDER_BY preserve the schema
-        }
+        AdvanceSchema(*op, current);
     }
 }
 
@@ -459,6 +455,121 @@ std::vector<uint32_t> Stage::DynFilterSourceStages(bool prune_only) const {
     std::sort(out.begin(), out.end());
     out.erase(std::unique(out.begin(), out.end()), out.end());
     return out;
+}
+
+// --- one-line stage summary ---
+
+static std::string Shorten(std::string text, size_t max) {
+    for (char &c : text) {
+        if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+    }
+    if (text.size() <= max) return text;
+    // Cut at a UTF-8 character boundary
+    size_t cut = max;
+    while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) cut--;
+    return text.substr(0, cut) + "…";
+}
+
+static std::string ColumnName(const Schema &s, uint32_t k) {
+    return k < s.columns.size() ? s.columns[k].name : "#" + std::to_string(k);
+}
+
+static std::string SortKeys(const std::vector<exec::SortKey> &keys, const Schema *s) {
+    std::string r;
+    for (size_t i = 0; i < keys.size(); i++) {
+        r += (i ? ", " : "") + FormatExpr(keys[i].expr, s) + (keys[i].order == exec::SortOrder::ASCENDING ? "" : " DESC");
+    }
+    return r;
+}
+
+// One operator as NAME(detail), against `s`, the schema of its input.
+static std::string OperatorSummary(const exec::OperatorTemplate &op, const Schema &s) {
+    constexpr size_t kDetail = 72;
+    switch (op.type) {
+    case exec::OpType::JOIN: {
+        const auto &j = static_cast<const exec::JoinTemplate &>(op);
+        std::string keys;
+        for (size_t i = 0; i < j.left_keys.size() && i < j.right_keys.size(); i++) {
+            keys += (i ? ", " : "") + ColumnName(s, j.left_keys[i]) + " = " + ColumnName(j.right_schema, j.right_keys[i]);
+        }
+        std::string kind = JoinKindName(j.kind);
+        std::transform(kind.begin(), kind.end(), kind.begin(), [](unsigned char c) { return std::tolower(c); });
+        return "JOIN(" + Shorten(kind + (keys.empty() ? "" : ": " + keys), kDetail) + ")";
+    }
+    case exec::OpType::PROJECTION: {
+        const auto &p = static_cast<const exec::ProjectionTemplate &>(op);
+        return "PROJECTION(" + std::to_string(p.projections.size()) + " col" + (p.projections.size() == 1 ? "" : "s") + ")";
+    }
+    case exec::OpType::FILTER:
+        return "FILTER(" + Shorten(FormatExpr(static_cast<const exec::FilterTemplate &>(op).filter, &s), kDetail) + ")";
+    case exec::OpType::LIMIT: {
+        const auto &l = static_cast<const exec::LimitTemplate &>(op);
+        std::string r = l.has_limit ? std::to_string(l.limit) : "all";
+        if (l.offset > 0) r += " offset " + std::to_string(l.offset);
+        return "LIMIT(" + r + ")";
+    }
+    case exec::OpType::AGGREGATE: {
+        const auto &a = static_cast<const exec::AggregateTemplate &>(op);
+        std::string funcs;
+        for (size_t i = 0; i < a.aggregates.size(); i++) {
+            funcs += (i ? ", " : "") + a.aggregates[i].func_name;
+        }
+        std::string r = a.group_keys.empty() ? funcs : "by " + FormatExprList(a.group_keys, &s) + (funcs.empty() ? "" : ": " + funcs);
+        return "AGGREGATE(" + Shorten(r, kDetail) + ")";
+    }
+    case exec::OpType::ORDER_BY:
+        return "ORDER_BY(" + Shorten(SortKeys(static_cast<const exec::SortTemplate &>(op).sort_keys, &s), kDetail) + ")";
+    case exec::OpType::TOP_N: {
+        const auto &t = static_cast<const exec::TopNTemplate &>(op);
+        std::string r = std::to_string(t.limit) + (t.offset > 0 ? " offset " + std::to_string(t.offset) : "");
+        return "TOP_N(" + Shorten(r + " by " + SortKeys(t.sort_keys, &s), kDetail) + ")";
+    }
+    case exec::OpType::DYNAMIC_FILTER_BUILD: {
+        const auto &d = static_cast<const exec::DynamicFilterBuildTemplate &>(op);
+        return "DYNAMIC_FILTER_BUILD(" + std::to_string(d.filter_id) + " on " + ColumnName(s, d.column) + ")";
+    }
+    case exec::OpType::WINDOW: {
+        const auto &w = static_cast<const exec::WindowTemplate &>(op);
+        static const char *kinds[] = {"", "row_number", "rank", "dense_rank"};
+        std::string r;
+        for (size_t i = 0; i < w.functions.size(); i++) {
+            const auto &f = w.functions[i];
+            r += (i ? ", " : "") + std::string(f.kind == exec::WindowFunctionKind::AGGREGATE ? f.func_name : kinds[static_cast<int>(f.kind)]);
+        }
+        return "WINDOW(" + Shorten(r, kDetail) + ")";
+    }
+    case exec::OpType::EXPAND:
+        return "EXPAND(" + std::to_string(static_cast<const exec::ExpandTemplate &>(op).projections.size()) + " sets)";
+    default:
+        return "OP(" + std::to_string(static_cast<int>(op.type)) + ")";
+    }
+}
+
+std::string Stage::Summary() const {
+    std::string out = "stage " + std::to_string(idx) + " · ";
+    if (IsLeaf()) {
+        out += "scan " + static_cast<const LeafStage &>(*this).scan->source->name;
+    } else if (IsUnion()) {
+        out += "union of stages";
+        for (size_t i = 0; i < input_stages.size(); i++) out += (i ? ", " : " ") + std::to_string(input_stages[i]);
+    } else if (IsMaterialized()) {
+        out += "materialized " + static_cast<const MaterializedStage &>(*this).set_name;
+    } else if (LeadsWithJoin()) {
+        out += "join";
+    } else {
+        out += "compute";
+    }
+    Schema current = pipeline.input_schema;
+    std::string ops;
+    for (const auto &op : pipeline.operators) {
+        ops += (ops.empty() ? "" : " → ") + OperatorSummary(*op, current);
+        AdvanceSchema(*op, current);
+    }
+    if (!ops.empty()) out += " · " + ops;
+    if (pipeline.output_split.partitions > 1) {
+        out += " · split " + std::to_string(pipeline.output_split.partitions);
+    }
+    return Shorten(out, 400);
 }
 
 std::string Stage::ToString() const {

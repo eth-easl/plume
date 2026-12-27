@@ -57,6 +57,7 @@ struct FunctionCall {
     std::vector<std::string> meta_inputs; // metafunction only
     std::vector<OutputBinding> outputs;
     std::string join;                     // join strategy (empty = none)
+    std::string note;                     // short note about what the application computes
 
     std::string ToDSL() const;
 };
