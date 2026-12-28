@@ -8,6 +8,7 @@
 #include "plume/execution/operators/projection.hpp"
 #include "plume/expression/expression.hpp"
 #include "plume/plan/logical_plan.hpp"
+#include "plume/plan/planner.hpp"
 #include "plume/plan/planner_passes.hpp"
 #include "plume/plan/physical_plan.hpp"
 
@@ -374,6 +375,75 @@ TEST_CASE("stages: a node split two different ways feeds each consumer its own s
     }
     CHECK(checked >= 2);
     CHECK(CountOps(*plan, OpType::FILTER) == 1);
+}
+
+// --- adaptive rounds ----------------------------------------------------------------------
+
+namespace {
+
+PlannerConfig AdaptiveConfig() {
+    PlannerConfig cfg = SplittingConfig();
+    cfg.adaptive = true;
+    cfg.adaptive_policy = "scans_first";
+    cfg.dynamic_filter = false;
+    return cfg;
+}
+
+// An identity projection: passes every column on with its id, so the plan sees a rename.
+NodeId Identity(Builder &b, NodeId input) {
+    auto proj = std::make_shared<ProjectionTemplate>();
+    const Schema schema = b.plan[input].OutputSchema();
+    for (uint32_t i = 0; i < schema.columns.size(); i++) {
+        proj->projections.push_back(ExprNode::Reference(i, schema.columns[i].type));
+    }
+    return b.Root(b.plan.AddOperator(input, std::move(proj), schema).unwrap());
+}
+
+} // namespace
+
+TEST_CASE("adaptive: a round stores a shared scan split, not its renames gathered") {
+    auto src = FakeRemoteSource("t");
+    Builder b;
+    auto j0 = b.Join(b.Scan(src), b.Scan("u0"));
+    auto j1 = b.Join(b.Scan(src), b.Scan("u1")); // reads the shared scan through a rename
+    b.CrossProduct(j0, j1);
+    const PlannerConfig cfg = AdaptiveConfig();
+
+    auto r0 = PlanNext(b.plan, cfg).unwrap();
+    CHECK(CountLeaves(*r0) == 3);
+    for (auto &s : r0->stages) {
+        CHECK(s->IsLeaf()); // no gather of the scan, no copy of a rename
+    }
+    CHECK(LeafOf(*r0, "t")->pipeline.output_split.partitions == 4);
+
+    auto r1 = PlanNext(b.plan, cfg).unwrap();
+    int joins = 0;
+    for (auto &s : r1->stages) {
+        if (!s->LeadsWithJoin() || s->input_stages.size() != 2) {
+            continue;
+        }
+        const Stage &probe = *r1->stages[s->input_stages[0]];
+        if (probe.IsMaterialized() && probe.pipeline.output_split.partitions > 1) {
+            CHECK(probe.pipeline.output_split.partitions == 4); // read keyed, as stored
+            joins++;
+        }
+    }
+    CHECK(joins == 2);
+}
+
+TEST_CASE("adaptive: renames at the root and over a scan still let every round progress") {
+    Builder b;
+    auto renamed = Identity(b, b.Scan("t"));
+    Identity(b, b.Join(renamed, b.Scan("u")));
+    const PlannerConfig cfg = AdaptiveConfig();
+
+    int rounds = 0;
+    while (!b.plan.Done() && rounds < 8) {
+        PlanNext(b.plan, cfg).unwrap();
+        rounds++;
+    }
+    CHECK(b.plan.Done());
+    CHECK(rounds == 2);
 }
 
 // --- dynamic filter taps ------------------------------------------------------------------

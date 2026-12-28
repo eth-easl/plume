@@ -19,8 +19,7 @@ bool RowGroupsPrunable(const LogicalPlan &plan, const ScanColumn &target, const 
 }
 
 DynamicFilter MakeDynamicFilter(const LogicalPlan &plan, const transfer::Transfer &transfer, NodeId build,
-                                const ScanColumn &target, const PlannerConfig &cfg) {
-    const ColumnId build_column = transfer.edge.source.column;
+                                ColumnId build_column, const ScanColumn &target, const PlannerConfig &cfg) {
     const ColumnType key_type = plan[build].columns[*plan[build].PositionOf(build_column)].info.type;
     const bool same_type = key_type == plan[target.scan].columns[target.scan_column].info.type;
 
@@ -64,11 +63,18 @@ std::vector<DynamicFilter> DecideDynamicFilters(const LogicalPlan &plan, const D
     std::vector<DynamicFilter> filters;
     for (const auto &transfer : candidates.graph.ForwardPass(candidates.relations, options)) {
         const auto target = candidates.relations.ScanColumnOf(transfer.edge.target);
-        const NodeId build = candidates.relations[transfer.edge.source.relation].top;
+        NodeId build = candidates.relations[transfer.edge.source.relation].top;
+        ColumnId build_column = transfer.edge.source.column;
+        // A rename left to a later round passes on its input's rows: build the filter there.
+        while (!frontier[build] && plan.IsRename(build)) {
+            const uint32_t pos = *plan[build].PositionOf(build_column);
+            build = plan[build].inputs[0];
+            build_column = plan[build].columns[pos].id;
+        }
         if (!target || !frontier[target->scan] || !frontier[build]) {
             continue;
         }
-        filters.push_back(MakeDynamicFilter(plan, transfer, build, *target, cfg));
+        filters.push_back(MakeDynamicFilter(plan, transfer, build, build_column, *target, cfg));
     }
     return filters;
 }

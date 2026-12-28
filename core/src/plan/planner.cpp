@@ -28,6 +28,28 @@ std::vector<bool> CloseUnderInputs(const LogicalPlan &plan, const std::vector<No
     return frontier;
 }
 
+// Takes renames only a later round reads out of `frontier`, so the round doesn't end at them: the
+// round stores the renamed node instead, and the later round reads it through the rename, which
+// folds into the reader's exchange. A stored rename only copies rows, and since it can't be folded,
+// a shared node's renames each read it through a gather: serially. Only renames with a single
+// consumer are taken out, as only those fold: a shared rename would become a stage of its own in
+// the later round, a pass over the stored set, while in this round it fuses into its input's stage.
+// Renames of a stored set and the root are kept, so every round still makes progress.
+void TrimTrailingRenames(const LogicalPlan &plan, std::vector<bool> &frontier) {
+    const std::vector<NodeId> &order = plan.TopologicalOrder();
+    // Consumers first: a trimmed rename leaves a rename it reads read later too.
+    for (auto it = order.rbegin(); it != order.rend(); ++it) {
+        const NodeId n = *it;
+        if (!frontier[n] || n == plan.root || !plan.IsRename(n) || !frontier[plan[n].inputs[0]]) {
+            continue;
+        }
+        const auto &consumers = plan.Consumers()[n];
+        if (consumers.size() == 1 && !frontier[consumers[0]]) {
+            frontier[n] = false;
+        }
+    }
+}
+
 // Whether the stage computing `n` reads a node other nodes read too: through a gather,
 // serially (shared nodes' direct readers do).
 bool ReadsSharedNode(const LogicalPlan &plan, NodeId n) {
@@ -127,6 +149,8 @@ Result<std::unique_ptr<PhysicalPlan>> PlanNext(LogicalPlan &plan, const PlannerC
             frontier = CloseUnderInputs(plan, proposal);
         }
     }
+    // After the partial aggregates join the round: a rename they read is no longer trailing.
+    TrimTrailingRenames(plan, frontier);
 
     plan.dynamic_filters.clear();
     if (cfg.dynamic_filter) {
