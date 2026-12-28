@@ -25,7 +25,6 @@
     "adaptive": true,
     "maxPlanningRounds": 16,
     "adaptivePolicy": "scans_first",
-    "adaptiveEagerMaxRows": 131072,
     "benchmarkConfig": {
         "repetitions": 3
     }
