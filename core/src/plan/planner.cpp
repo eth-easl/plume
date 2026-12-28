@@ -65,10 +65,70 @@ bool ReadsSharedNode(const LogicalPlan &plan, NodeId n) {
     }
 }
 
+// Determines the frontier nodes that have outputs consumed by nodes that are not yet lowered.
+std::vector<NodeId> FrontierOutputs(const LogicalPlan &plan, const std::vector<bool> &frontier) {
+    std::vector<NodeId> outputs;
+    for (NodeId n : plan.TopologicalOrder()) {
+        if (!frontier[n]) {
+            continue;
+        }
+        const auto &consumers = plan.Consumers()[n];
+        const bool read_later =
+            std::any_of(consumers.begin(), consumers.end(), [&](NodeId c) { return !frontier[c]; });
+        if (n == plan.root || read_later) {
+            outputs.push_back(n);
+        }
+    }
+    return outputs;
+}
+
+// Whether `n` reads its inputs in `exchanged` without an exchange in between, so it runs in their
+// stages. Nodes exchange planning added (ids from `original_size` on, e.g. aggregate phases) are
+// looked through; an aggregate it split into phases kept its id and reads through the exchange.
+bool ReadsInPlace(const LogicalPlan &exchanged, NodeId n, size_t original_size) {
+    std::vector<NodeId> stack(exchanged[n].inputs.begin(), exchanged[n].inputs.end());
+    while (!stack.empty()) {
+        const NodeId in = stack.back();
+        stack.pop_back();
+        if (exchanged[in].kind == NodeKind::EXCHANGE) {
+            return false;
+        }
+        if (in >= original_size) {
+            stack.insert(stack.end(), exchanged[in].inputs.begin(), exchanged[in].inputs.end());
+        }
+    }
+    return true;
+}
+
+// Adds every node reading the outputs of `frontier` without an exchange (an aggregate already
+// partitioned by its group keys, the streaming nodes after it) to `frontier` and `proposal`, so a
+// round ends only at an exchange. Ending it before such a node loses its input's partitioning: an
+// unsplit stage writes its partitions as one set, which the next round reads in one task. Its
+// parallelism is fixed by its input's anyway, so a later round couldn't plan it differently.
+Result<void> PullInPlaceConsumers(const LogicalPlan &plan, std::vector<bool> &frontier,
+        std::vector<NodeId> &proposal, const PlannerConfig &cfg) {
+    TRY(const LogicalPlan exchanged, PlanExchanges(plan, FrontierOutputs(plan, frontier), cfg));
+    for (NodeId n : plan.TopologicalOrder()) {
+        const Node &node = plan[n];
+        if (frontier[n] || node.kind == NodeKind::MATERIALIZED || node.inputs.empty()) {
+            continue;
+        }
+        const bool inputs_ready = std::all_of(node.inputs.begin(), node.inputs.end(), [&](NodeId in) {
+            return frontier[in] || plan[in].kind == NodeKind::MATERIALIZED;
+        });
+        if (inputs_ready && ReadsInPlace(exchanged, n, plan.size())) {
+            frontier[n] = true;
+            proposal.push_back(n);
+        }
+    }
+    return Ok();
+}
+
 // Splits every aggregate a later round computes over the output of a node in `frontier` into
 // partial and final phases, and adds the partial one to `proposal`: this round pre-aggregates
 // each of its partitions, so the round stores (and the next one reads) the partial results
-// instead of the aggregate's whole input. Not done where this round reads the input serially
+// instead of the aggregate's whole input. Only aggregates needing an exchange are left by then
+// (`PullInPlaceConsumers`). Not done where this round reads the input serially
 // (`ReadsSharedNode`): the next round aggregates it in parallel. Returns whether it split any.
 Result<bool> PullPartialAggregates(LogicalPlan &plan, const std::vector<bool> &frontier,
         std::vector<NodeId> &proposal) {
@@ -91,23 +151,6 @@ Result<bool> PullPartialAggregates(LogicalPlan &plan, const std::vector<bool> &f
         split = true;
     }
     return split;
-}
-
-// Determines the frontier nodes that have outputs consumed by nodes that are not yet lowered.
-std::vector<NodeId> FrontierOutputs(const LogicalPlan &plan, const std::vector<bool> &frontier) {
-    std::vector<NodeId> outputs;
-    for (NodeId n : plan.TopologicalOrder()) {
-        if (!frontier[n]) {
-            continue;
-        }
-        const auto &consumers = plan.Consumers()[n];
-        const bool read_later =
-            std::any_of(consumers.begin(), consumers.end(), [&](NodeId c) { return !frontier[c]; });
-        if (n == plan.root || read_later) {
-            outputs.push_back(n);
-        }
-    }
-    return outputs;
 }
 
 // The set a round output is stored in, split as its stage writes it.
@@ -139,10 +182,14 @@ Result<std::unique_ptr<PhysicalPlan>> PlanNext(LogicalPlan &plan, const PlannerC
         TRY(auto policy, MakeAdaptivePolicy(cfg.adaptive_policy));
         proposal = policy->SelectFrontier(plan, cfg);
     }
-    if (proposal.empty()) {
+    const bool partial_round = !proposal.empty();
+    if (!partial_round) {
         proposal = EmitAllPolicy().SelectFrontier(plan, cfg);
     }
     std::vector<bool> frontier = CloseUnderInputs(plan, proposal);
+    if (partial_round) {
+        TRYV(PullInPlaceConsumers(plan, frontier, proposal, cfg));
+    }
     if (cfg.early_aggregation) {
         TRY(const bool split, PullPartialAggregates(plan, frontier, proposal));
         if (split) {
