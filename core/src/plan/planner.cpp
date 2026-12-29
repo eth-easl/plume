@@ -105,6 +105,9 @@ bool ReadsInPlace(const LogicalPlan &exchanged, NodeId n, size_t original_size) 
 // round ends only at an exchange. Ending it before such a node loses its input's partitioning: an
 // unsplit stage writes its partitions as one set, which the next round reads in one task. Its
 // parallelism is fixed by its input's anyway, so a later round couldn't plan it differently.
+// Only a node reading something this round computes is added: one reading only stored sets is the
+// policy's to choose, and the policy leaves renames of stored sets to their reader's round, where
+// they fold into its exchange instead of copying the set.
 Result<void> PullInPlaceConsumers(const LogicalPlan &plan, std::vector<bool> &frontier,
         std::vector<NodeId> &proposal, const PlannerConfig &cfg) {
     TRY(const LogicalPlan exchanged, PlanExchanges(plan, FrontierOutputs(plan, frontier), cfg));
@@ -116,7 +119,9 @@ Result<void> PullInPlaceConsumers(const LogicalPlan &plan, std::vector<bool> &fr
         const bool inputs_ready = std::all_of(node.inputs.begin(), node.inputs.end(), [&](NodeId in) {
             return frontier[in] || plan[in].kind == NodeKind::MATERIALIZED;
         });
-        if (inputs_ready && ReadsInPlace(exchanged, n, plan.size())) {
+        const bool reads_round =
+            std::any_of(node.inputs.begin(), node.inputs.end(), [&](NodeId in) { return frontier[in]; });
+        if (inputs_ready && reads_round && ReadsInPlace(exchanged, n, plan.size())) {
             frontier[n] = true;
             proposal.push_back(n);
         }

@@ -79,8 +79,8 @@ struct Builder {
         return Root(plan.AddJoin(left, right, std::move(t)).unwrap());
     }
     // sum(column `sum_col`) grouped by `group_col`.
-    NodeId SumBy(NodeId input, uint32_t group_col, uint32_t sum_col = 1) {
-        std::vector<AggregateSpec> aggs{{"sum", I64(), {ExprNode::Reference(sum_col, I32())}}};
+    NodeId SumBy(NodeId input, uint32_t group_col, uint32_t sum_col = 1, const std::string &func = "sum") {
+        std::vector<AggregateSpec> aggs{{func, I64(), {ExprNode::Reference(sum_col, I32())}}};
         auto t = std::make_shared<AggregateTemplate>(std::move(aggs),
                                                      std::vector<ExprNode>{ExprNode::Reference(group_col, I32())});
         const Schema out = AggregateSchema(*t, plan[input].OutputSchema());
@@ -431,6 +431,21 @@ TEST_CASE("adaptive: a round stores a shared scan split, not its renames gathere
     CHECK(joins == 2);
 }
 
+TEST_CASE("adaptive: a rename of a stored set is left to the round of its reader") {
+    auto src = FakeRemoteSource("t");
+    Builder b;
+    auto j0 = b.Join(b.Scan(src), b.Scan("u"));
+    b.Join(j0, b.Scan(src)); // reads the shared scan through a rename, once j0 is done
+    const PlannerConfig cfg = AdaptiveConfig();
+
+    PlanNext(b.plan, cfg).unwrap();
+    auto r1 = PlanNext(b.plan, cfg).unwrap();
+    for (auto &s : r1->stages) {
+        CHECK(s->IsMaterialized() || s->LeadsWithJoin()); // no stage copies the rename
+    }
+    CHECK(CountOps(*r1, OpType::JOIN) == 1);
+}
+
 TEST_CASE("adaptive: renames at the root and over a scan still let every round progress") {
     Builder b;
     auto renamed = Identity(b, b.Scan("t"));
@@ -444,6 +459,64 @@ TEST_CASE("adaptive: renames at the root and over a scan still let every round p
     }
     CHECK(b.plan.Done());
     CHECK(rounds == 2);
+}
+
+// Plans every round of `b`'s plan; returns them.
+std::vector<std::unique_ptr<PhysicalPlan>> PlanRounds(Builder &b, const PlannerConfig &cfg) {
+    std::vector<std::unique_ptr<PhysicalPlan>> rounds;
+    while (!b.plan.Done() && rounds.size() < 8) {
+        rounds.push_back(PlanNext(b.plan, cfg).unwrap());
+    }
+    return rounds;
+}
+
+// The types of the operators of the stage leading with a join, if there is one.
+std::vector<OpType> JoinStageOps(const PhysicalPlan &plan) {
+    std::vector<OpType> ops;
+    for (auto &s : plan.stages) {
+        if (s->LeadsWithJoin()) {
+            for (auto &op : s->pipeline.operators) {
+                ops.push_back(op->type);
+            }
+        }
+    }
+    return ops;
+}
+
+TEST_CASE("adaptive: an aggregate grouped by the join key runs in the join's round") {
+    for (const std::string func : {"sum", "stddev_samp"}) { // splittable into phases or not
+        Builder b;
+        b.SumBy(b.Join(b.Scan("t"), b.Scan("u")), 0, 1, func);
+        auto rounds = PlanRounds(b, AdaptiveConfig());
+        CHECK_MSG(b.plan.Done() && rounds.size() == 2, func);
+        CHECK_MSG(JoinStageOps(*rounds[1]) == (std::vector<OpType>{OpType::JOIN, OpType::AGGREGATE}), func);
+        CHECK_MSG(CountOps(*rounds[1], OpType::AGGREGATE) == 1, func); // complete: no partial phase
+    }
+}
+
+TEST_CASE("adaptive: a filter after an in-place aggregate joins the round too") {
+    Builder b;
+    b.Filter(b.SumBy(b.Join(b.Scan("t"), b.Scan("u")), 0), 0, 7);
+    auto rounds = PlanRounds(b, AdaptiveConfig());
+    CHECK(rounds.size() == 2);
+    CHECK(JoinStageOps(*rounds[1]) == (std::vector<OpType>{OpType::JOIN, OpType::AGGREGATE, OpType::FILTER}));
+}
+
+TEST_CASE("adaptive: an aggregate needing a different key still gets a partial phase") {
+    Builder b;
+    b.SumBy(b.Join(b.Scan("t"), b.Scan("u")), 1, 0); // a non-key column
+    auto rounds = PlanRounds(b, AdaptiveConfig());
+    CHECK(rounds.size() == 3);
+    CHECK(JoinStageOps(*rounds[1]) == (std::vector<OpType>{OpType::JOIN, OpType::AGGREGATE}));
+    const Stage &out = *rounds[1]->stages[rounds[1]->output_stages[0]];
+    CHECK(out.pipeline.output_split.partitions == 4); // written split for the final phase
+    for (auto &s : rounds[2]->stages) {
+        if (!s->IsMaterialized()) {
+            const Stage &in = *rounds[2]->stages[s->input_stages[0]];
+            CHECK(in.IsMaterialized());
+            CHECK(in.pipeline.output_split.partitions == 4); // read keyed, as stored
+        }
+    }
 }
 
 // --- dynamic filter taps ------------------------------------------------------------------
