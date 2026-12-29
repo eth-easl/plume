@@ -54,6 +54,9 @@ struct PlannerConfig {
     uint32_t max_planning_rounds = 16;
     // The planning policy used in AQE.
     std::string adaptive_policy = "scans_first";
+    // Plans independent subtrees of the remaining plan by a planner call each, which only waits for the
+    // sets it reads, instead of the whole rest at once.
+    bool adaptive_subtrees = true;
 
     // NOTE: Only serializes what may be used in later planning rounds.
     void Serialize(duckdb::Serializer &s) const;

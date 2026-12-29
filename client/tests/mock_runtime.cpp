@@ -525,6 +525,10 @@ void MockRuntime::RunRound(const PhysicalPlan &plan) {
     }
 }
 
+void MockRuntime::StoreOutput(size_t stage_idx, const std::string &set_name) {
+    round_sets_[set_name] = stage_outputs_.at(stage_idx);
+}
+
 plan::RuntimeStats MockRuntime::StatsOf(size_t stage_idx) const {
     plan::RuntimeStats stats{0, 0};
     for (const auto &[p, blocks] : stage_outputs_.at(stage_idx)) {

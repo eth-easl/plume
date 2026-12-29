@@ -36,6 +36,9 @@ public:
     // Runs one planning round's plan. Its output stages are kept by set name, for the
     // materialized stages of later rounds.
     void RunRound(const plan::PhysicalPlan &plan);
+    // After RunRound(): keeps a stage's output under `set_name` too, as a planner call binds the result
+    // of the composition it planned.
+    void StoreOutput(size_t stage_idx, const std::string &set_name);
     // After RunRound(): the exact sizes of a stage's output.
     plan::RuntimeStats StatsOf(size_t stage_idx) const;
 

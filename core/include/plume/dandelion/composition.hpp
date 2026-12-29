@@ -37,8 +37,9 @@ public:
 Result<DandelionComposition> WriteComposition(const std::string &name, const plan::PhysicalPlan &plan,
         const plan::PlannerConfig &config, ClientInputs *client, std::vector<std::string> held_sets = {});
 
-// Generates the Dandelion composition executing `plan` assuming there is a remaining logical plan
-// that needs a plume_planner function to generate its composition in a later round.
+// Generates the Dandelion composition executing `plan` assuming there is a remaining logical plan.
+// It ends with a plume_planner call per subtree of it, each generating the subtree's composition in
+// a later round, as soon as the sets the subtree reads are complete.
 Result<DandelionComposition> WriteComposition(const plan::PhysicalPlan &plan, const plan::LogicalPlan &remaining,
         const plan::PlannerConfig &config, std::vector<std::string> held_sets, ClientInputs *client);
 

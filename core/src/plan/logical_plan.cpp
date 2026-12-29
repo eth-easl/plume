@@ -275,6 +275,11 @@ NodeId LogicalPlan::AddRename(NodeId input) {
     return Insert(std::move(node));
 }
 
+void LogicalPlan::SetRoot(NodeId node) {
+    root = node;
+    Invalidate();
+}
+
 void LogicalPlan::SetInput(NodeId node, size_t in_idx, NodeId new_input) {
     nodes_[node].inputs.at(in_idx) = new_input;
     Invalidate();
@@ -362,6 +367,13 @@ bool LogicalPlan::IsRename(NodeId node) const {
         }
     }
     return true;
+}
+
+bool LogicalPlan::IsStored(NodeId node) const {
+    while (IsRename(node)) {
+        node = nodes_[node].inputs[0];
+    }
+    return nodes_[node].kind == NodeKind::MATERIALIZED;
 }
 
 std::optional<ColumnSource> LogicalPlan::TraceStep(NodeId node, ColumnId column) const {
@@ -645,6 +657,11 @@ void LogicalPlan::Serialize(duckdb::Serializer &s) const {
     s.WriteProperty(103, "next_column", next_column_);
     s.WriteProperty(104, "next_scan", next_scan_);
     s.WriteProperty(105, "name", name);
+    s.WriteProperty(106, "has_root_split", root_split.has_value());
+    if (root_split) {
+        WriteVector(s, 107, "root_split_keys", root_split->keys);
+        s.WriteProperty(108, "root_split_partitions", root_split->partitions);
+    }
 }
 
 LogicalPlan LogicalPlan::Deserialize(duckdb::Deserializer &d) {
@@ -690,6 +707,12 @@ LogicalPlan LogicalPlan::Deserialize(duckdb::Deserializer &d) {
     plan.next_column_ = d.ReadProperty<ColumnId>(103, "next_column");
     plan.next_scan_ = d.ReadProperty<uint32_t>(104, "next_scan");
     plan.name = d.ReadProperty<std::string>(105, "name");
+    if (d.ReadProperty<bool>(106, "has_root_split")) {
+        Exchange split;
+        split.keys = ReadVector<ColumnId>(d, 107, "root_split_keys");
+        split.partitions = d.ReadProperty<uint32_t>(108, "root_split_partitions");
+        plan.root_split = std::move(split);
+    }
     return plan;
 }
 

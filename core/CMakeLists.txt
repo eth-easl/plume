@@ -58,6 +58,7 @@ set(PLUME_CORE_PLAN_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/physical_plan.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/physical_plan_builder.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/planner.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/subtrees.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/share_subplans.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/source_descriptor.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/transfer/join_graph.cpp

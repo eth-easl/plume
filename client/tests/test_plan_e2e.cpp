@@ -108,37 +108,75 @@ BlockSet Flatten(const PartitionedBlocks &parts) {
     return out;
 }
 
-// Runs `sql` planned adaptively, one round after the other, on the mock runtime. As in the
-// planner function, every later round plans a deserialized copy of the plan and config.
-BlockSet RunAdaptive(duckdb::Connection &con, const std::string &sql, PlannerConfig cfg, uint32_t *rounds = nullptr) {
-    cfg.adaptive = true;
-    LogicalPlan plan = BuildLogicalPlan(con, sql, cfg).unwrap();
-    MockRuntime runtime(con);
-    while (true) {
-        if (plan.aqe_round > 0) {
-            auto plan_bytes = SerializeToBuffer(plan);
-            plan = DeserializeFromBytes<LogicalPlan>(plan_bytes.data(), plan_bytes.size());
-            auto cfg_bytes = SerializeToBuffer(cfg);
-            cfg = DeserializeFromBytes<PlannerConfig>(cfg_bytes.data(), cfg_bytes.size());
-        }
-        auto stages = PlanNext(plan, cfg).unwrap();
-        runtime.RunRound(*stages);
-        if (plan.Done()) {
-            if (rounds) {
-                *rounds = plan.aqe_round;
-            }
-            return Flatten(runtime.StageOutput(stages->root_idx));
-        }
-        for (size_t s : stages->output_stages) {
-            plan.SetRuntimeStats(stages->OutputName(s), runtime.StatsOf(s)).unwrap();
+template <class T>
+T RoundTrip(const T &value) {
+    auto bytes = SerializeToBuffer(value);
+    return DeserializeFromBytes<T>(bytes.data(), bytes.size());
+}
+
+// What an adaptive run planned.
+struct AdaptiveRun {
+    uint32_t rounds = 0; // the most rounds planned one after the other
+    size_t subtrees = 0; // planned besides the plans' last ones
+};
+
+// Plans and runs the rest of `plan`, reading the sets `stats` describes; returns its result. Every
+// subtree is planned from a deserialized copy, as in the planner function, and learns only the size of
+// the sets it reads. Its result is stored under `result_set` if it has one.
+BlockSet RunRest(MockRuntime &runtime, LogicalPlan plan, const PlannerConfig &cfg,
+                 std::map<std::string, RuntimeStats> &stats, const std::string &result_set, AdaptiveRun &run) {
+    for (NodeId n : std::vector<NodeId>(plan.TopologicalOrder())) {
+        if (plan[n].kind == NodeKind::MATERIALIZED) {
+            const std::string set = plan[n].AsMaterialized().set_ident;
+            plan.SetRuntimeStats(set, stats.at(set)).unwrap();
         }
     }
+    auto stages = PlanNext(plan, cfg).unwrap();
+    run.rounds = std::max(run.rounds, plan.aqe_round);
+    runtime.RunRound(*stages);
+    for (size_t s : stages->output_stages) {
+        stats[stages->OutputName(s)] = runtime.StatsOf(s);
+    }
+    if (plan.Done()) {
+        if (!result_set.empty()) {
+            runtime.StoreOutput(stages->root_idx, result_set);
+            stats[result_set] = runtime.StatsOf(stages->root_idx);
+        }
+        return Flatten(runtime.StageOutput(stages->root_idx));
+    }
+    BlockSet result;
+    const auto subtrees = CutSubtrees(plan, cfg).unwrap();
+    run.subtrees += subtrees.size() - 1;
+    for (const Subtree &subtree : subtrees) {
+        const bool last = &subtree == &subtrees.back();
+        result = RunRest(runtime, RoundTrip(subtree.plan), RoundTrip(cfg), stats,
+                         last ? result_set : subtree.result_set, run);
+    }
+    return result;
+}
+
+// Runs `sql` planned adaptively on the mock runtime.
+BlockSet RunAdaptive(duckdb::Connection &con, const std::string &sql, PlannerConfig cfg, uint32_t *rounds = nullptr,
+                     size_t *subtrees = nullptr) {
+    cfg.adaptive = true;
+    MockRuntime runtime(con);
+    std::map<std::string, RuntimeStats> stats;
+    AdaptiveRun run;
+    BlockSet result = RunRest(runtime, BuildLogicalPlan(con, sql, cfg).unwrap(), cfg, stats, "", run);
+    if (rounds) {
+        *rounds = run.rounds;
+    }
+    if (subtrees) {
+        *subtrees = run.subtrees;
+    }
+    return result;
 }
 
 void ExpectMatch(duckdb::Connection &con, const std::string &sql, bool ordered,
                  const SourceCatalog &sources = {}, bool pre_aggregate = true, uint32_t max_splits = 1,
-                 uint64_t target_rows_per_split = 1u << 20, bool adaptive = false) {
-    const PlannerConfig cfg = Cfg(pre_aggregate, max_splits, target_rows_per_split);
+                 uint64_t target_rows_per_split = 1u << 20, bool adaptive = false, bool subtrees = true) {
+    PlannerConfig cfg = Cfg(pre_aggregate, max_splits, target_rows_per_split);
+    cfg.adaptive_subtrees = subtrees;
     std::vector<std::string> plume_rows;
     if (adaptive) {
         plume_rows = PlumeRows(RunAdaptive(con, sql, cfg));
@@ -788,8 +826,64 @@ TEST_CASE("adaptive: multi-round execution matches DuckDB (mock runtime)") {
     };
     for (uint32_t splits : {1u, 4u}) {
         for (bool pre_aggregate : {true, false}) {
-            for (const auto &[sql, ordered] : queries) {
-                ExpectMatch(con, sql, ordered, {}, pre_aggregate, splits, 1, /*adaptive=*/true);
+            for (bool subtrees : {true, false}) {
+                for (const auto &[sql, ordered] : queries) {
+                    ExpectMatch(con, sql, ordered, {}, pre_aggregate, splits, 1, /*adaptive=*/true, subtrees);
+                }
+            }
+        }
+    }
+}
+
+// Queries with parts that don't depend on each other.
+const std::vector<std::pair<std::string, bool>> kBranchingQueries = {
+    // a union of joins
+    {"SELECT c.name, o.amount FROM orders o JOIN customers c ON o.cust = c.c_id UNION ALL "
+     "SELECT t.label, c.c_id FROM customers c JOIN tiers t ON c.tier = t.t_id",
+     false},
+    // a join of joins
+    {"SELECT a.name, a.s, b.label, b.n FROM "
+     "(SELECT c.name, c.tier, sum(o.amount) AS s FROM orders o JOIN customers c ON o.cust = c.c_id "
+     " GROUP BY c.name, c.tier) a JOIN "
+     "(SELECT t.t_id, t.label, count(*) AS n FROM customers c JOIN tiers t ON c.tier = t.t_id "
+     " GROUP BY t.t_id, t.label) b ON a.tier = b.t_id ORDER BY a.name, b.label",
+     true},
+    // a CTE two joins read
+    {"WITH j AS (SELECT c.name, c.tier, o.amount FROM orders o JOIN customers c ON o.cust = c.c_id) "
+     "SELECT x.tier, x.label, x.n, y.m FROM (SELECT j.tier, t.label, count(*) AS n FROM j JOIN tiers t "
+     " ON j.tier = t.t_id GROUP BY j.tier, t.label) x "
+     "JOIN (SELECT tier, max(amount) AS m FROM j GROUP BY tier) y ON x.tier = y.tier",
+     false},
+    // a branch without any rows, under joins that keep or drop the other side's
+    {"SELECT a.tier, a.n, b.label FROM (SELECT c.tier, count(*) AS n FROM orders o JOIN customers c "
+     "ON o.cust = c.c_id GROUP BY c.tier) a JOIN (SELECT t.t_id, t.label FROM customers c JOIN tiers t "
+     "ON c.tier = t.t_id GROUP BY t.t_id, t.label HAVING count(*) > 1000) b ON a.tier = b.t_id",
+     false},
+    {"SELECT a.tier, a.n, b.label FROM (SELECT c.tier, count(*) AS n FROM orders o JOIN customers c "
+     "ON o.cust = c.c_id GROUP BY c.tier) a LEFT JOIN (SELECT t.t_id, t.label FROM customers c JOIN tiers t "
+     "ON c.tier = t.t_id GROUP BY t.t_id, t.label HAVING count(*) > 1000) b ON a.tier = b.t_id",
+     false},
+};
+
+TEST_CASE("adaptive: subtrees planned on their own match DuckDB (mock runtime)") {
+    duckdb::DuckDB db(nullptr);
+    auto con = MakeDb(db);
+    for (const auto &[sql, ordered] : kBranchingQueries) {
+        PlannerConfig cfg = Cfg(true, 4, 1);
+        size_t cut = 0;
+        RunAdaptive(con, sql, cfg, nullptr, &cut);
+        CHECK_MSG(cut >= 2, sql);
+        cfg.adaptive_subtrees = false;
+        RunAdaptive(con, sql, cfg, nullptr, &cut);
+        CHECK_MSG(cut == 0, sql);
+        for (uint32_t splits : {1u, 4u}) {
+            for (uint64_t rows_per_split : {1u, 3u}) {
+                for (bool pre_aggregate : {true, false}) {
+                    for (bool subtrees : {true, false}) {
+                        ExpectMatch(con, sql, ordered, {}, pre_aggregate, splits, rows_per_split, /*adaptive=*/true,
+                                    subtrees);
+                    }
+                }
             }
         }
     }
@@ -1106,6 +1200,139 @@ TEST_CASE("adaptive: plume_planner plans every later round from the serialized p
         CHECK(Contains(dsl, "plume_planner (cfg = plcfg, plan_in = plan)("));
         plan_in = {dandelion::DataItem{0, "plan", dandelion::BinaryData(next_plan.begin(), next_plan.end())}};
         held = PlannerHeldSets(dsl);
+    }
+}
+
+// A planner call of a composition.
+struct PlannerCall {
+    std::string plan_set;
+    std::vector<std::string> held;
+    std::string result;
+};
+
+std::vector<PlannerCall> PlannerCalls(const std::string &dsl) {
+    const std::string start = "plume_planner (cfg = plcfg, plan_in = ";
+    std::vector<PlannerCall> calls;
+    for (size_t pos = dsl.find(start); pos != std::string::npos; pos = dsl.find(start, pos)) {
+        pos += start.size();
+        PlannerCall call;
+        call.plan_set = dsl.substr(pos, dsl.find(')', pos) - pos);
+        pos = dsl.find("(", pos) + 1;
+        const std::string held = dsl.substr(pos, dsl.find(')', pos) - pos);
+        for (size_t p = 0; p < held.size();) {
+            const size_t comma = std::min(held.find(", ", p), held.size());
+            call.held.push_back(held.substr(p, comma - p));
+            p = comma + 2;
+        }
+        pos = dsl.find("=> (", pos) + 4;
+        call.result = dsl.substr(pos, dsl.find(')', pos) - pos);
+        calls.push_back(std::move(call));
+    }
+    return calls;
+}
+
+// Follows the planner calls of the composition `dsl` through plume_planner, running every round on the
+// mock runtime. `inputs` holds the composition's own input sets (config and plans) by name. Returns
+// the result of the last call.
+BlockSet FollowPlannerCalls(MockRuntime &runtime, const std::string &dsl,
+                            const std::map<std::string, dandelion::BinaryData> &inputs,
+                            std::map<std::string, RuntimeStats> &stats, const std::string &result_set, size_t &calls) {
+    BlockSet result;
+    const auto &settings = inputs.at("plcfg");
+    for (const PlannerCall &call : PlannerCalls(dsl)) {
+        calls++;
+        const auto &plan_bytes = inputs.at(call.plan_set);
+        mock::Reset();
+        mock::AddInput(0, mock::MakeBuffer(settings.data(), settings.size()), "cfg");
+        mock::AddInput(1, mock::MakeBuffer(plan_bytes.data(), plan_bytes.size()), "plan");
+        std::vector<abi::SetMetadata> metadata;
+        for (const auto &name : call.held) {
+            CHECK_MSG(stats.count(name), name); // written before: by this round or an earlier call
+            metadata.push_back({name, 1, stats[name].bytes, stats[name].rows});
+        }
+        mock::SetMetadataInputs(metadata);
+        fn::RunPlanner().unwrap();
+        const std::string planned = mock::Plan();
+        dandelion::DandelionComposition header;
+        header.dsl = planned;
+        const size_t name_start = planned.find("composition ") + 12;
+        header.name = planned.substr(name_start, planned.find(' ', name_start) - name_start);
+        const auto names = HeaderInputs(header);
+        std::map<std::string, dandelion::BinaryData> next_inputs;
+        for (size_t i = 0; i < mock::PlanInputs().size(); i++) {
+            const std::string &name = names.at(call.held.size() + i);
+            if (name == "plcfg" || name.rfind("plan", 0) == 0) {
+                const auto &buf = mock::PlanInputs()[i].at(0).buffer;
+                next_inputs[name] = dandelion::BinaryData(buf.data(), buf.data() + buf.size());
+            }
+        }
+
+        // The same planning step, run here to execute the round.
+        auto cfg = DeserializeFromBytes<PlannerConfig>(settings.data(), settings.size());
+        auto plan = DeserializeFromBytes<LogicalPlan>(plan_bytes.data(), plan_bytes.size());
+        for (const auto &name : call.held) {
+            plan.SetRuntimeStats(name, stats.at(name)).unwrap();
+        }
+        auto stages = PlanNext(plan, cfg).unwrap();
+        runtime.RunRound(*stages);
+        for (size_t s : stages->output_stages) {
+            stats[stages->OutputName(s)] = runtime.StatsOf(s);
+        }
+        const std::string set = call.result == "result" ? result_set : call.result;
+        if (plan.Done()) {
+            CHECK(PlannerCalls(planned).empty());
+            result = Flatten(runtime.StageOutput(stages->root_idx));
+            if (!set.empty()) {
+                runtime.StoreOutput(stages->root_idx, set);
+                stats[set] = runtime.StatsOf(stages->root_idx);
+            }
+        } else {
+            result = FollowPlannerCalls(runtime, planned, next_inputs, stats, set, calls);
+        }
+    }
+    return result;
+}
+
+TEST_CASE("adaptive: a composition's planner calls each plan a subtree") {
+    duckdb::DuckDB db(nullptr);
+    auto con = MakeDb(db);
+    for (const auto &[sql, ordered] : kBranchingQueries) {
+        PlannerConfig cfg = Cfg(true, 4, 1);
+        cfg.adaptive = true;
+        LogicalPlan plan = BuildLogicalPlan(con, sql, cfg).unwrap();
+        plan.name = "q";
+        auto stages = PlanNext(plan, cfg).unwrap();
+        auto comp = BuildFirstRoundComposition(con, *stages, plan, cfg).unwrap();
+        const auto calls = PlannerCalls(comp.dsl);
+        CHECK_MSG(calls.size() >= 3, comp.dsl);
+        CHECK(calls.back().result == "result");
+        CHECK(calls.back().plan_set == "plan");
+
+        std::map<std::string, dandelion::BinaryData> inputs;
+        const auto header = HeaderInputs(comp);
+        CHECK(header.size() == comp.in_sets.size());
+        for (size_t i = 0; i < header.size(); i++) {
+            if (header[i] == "plcfg" || header[i].rfind("plan", 0) == 0) {
+                inputs[header[i]] = comp.in_sets[i].at(0).data;
+            }
+        }
+        CHECK(inputs.size() == calls.size() + 1);
+
+        MockRuntime runtime(con);
+        runtime.RunRound(*stages);
+        std::map<std::string, RuntimeStats> stats;
+        for (size_t s : stages->output_stages) {
+            stats[stages->OutputName(s)] = runtime.StatsOf(s);
+        }
+        size_t followed = 0;
+        auto rows = PlumeRows(FollowPlannerCalls(runtime, comp.dsl, inputs, stats, "", followed));
+        auto expected = DuckRows(con, sql);
+        if (!ordered) {
+            std::sort(rows.begin(), rows.end());
+            std::sort(expected.begin(), expected.end());
+        }
+        CHECK_MSG(rows == expected, sql);
+        CHECK(followed >= calls.size());
     }
 }
 

@@ -13,7 +13,12 @@
 #include "plume/plan/planner_passes.hpp"
 #include "plume/plan/physical_plan.hpp"
 
+#include "plume/common/serial.hpp"
+
 #include "duckdb/common/types/value.hpp"
+
+#include <algorithm>
+#include <iterator>
 
 using namespace plume;
 using namespace plume::plan;
@@ -354,6 +359,62 @@ TEST_CASE("exchanges: a cross product broadcasts the smaller side and keeps the 
     CHECK(plan->stages[join->input_stages[1]]->pipeline.output_split.partitions == 1); // small is broadcast
 }
 
+// Stores `node`'s output as `rows` rows, split `partitions` ways by its first column.
+void Store(Builder &b, NodeId node, uint64_t rows, uint32_t partitions) {
+    MaterializedInput m;
+    m.set_ident = "set_" + std::to_string(node);
+    m.keys = {b.Id(node, 0)};
+    m.partitions = partitions;
+    m.stats = RuntimeStats{rows, 0};
+    b.plan.Materialize(node, std::move(m));
+}
+
+// The partitions both inputs of the (only) join are read in.
+std::pair<uint32_t, uint32_t> JoinInputSplits(const PhysicalPlan &plan) {
+    for (auto &s : plan.stages) {
+        if (s->LeadsWithJoin()) {
+            return {plan.stages[s->input_stages[0]]->pipeline.output_split.partitions,
+                    plan.stages[s->input_stages[1]]->pipeline.output_split.partitions};
+        }
+    }
+    return {0, 0};
+}
+
+TEST_CASE("exchanges: a join adopts a stored split only if it gets enough tasks from it") {
+    struct Case {
+        uint64_t left_rows;
+        uint32_t left_split; // 0: not stored
+        uint64_t right_rows;
+        uint32_t right_split;
+        uint32_t expected;
+    };
+    // 25 rows per split, at most 4 splits.
+    for (const Case &c : std::vector<Case>{
+             {100, 0, 10, 2, 4},  // a small stored side has too few splits for the join
+             {10, 2, 100, 0, 4},  // on either side
+             {100, 4, 10, 2, 4},  // both stored: the larger one's
+             {100, 2, 10, 4, 2},  // even if it has fewer splits
+             {50, 0, 10, 4, 4},   // a small stored side with enough splits is read as it is
+             {50, 0, 10, 2, 2},
+         }) {
+        Builder b;
+        const NodeId left = b.Scan("t"), right = b.Scan("u");
+        b.Join(left, right);
+        b.plan.SetEstimatedRows(left, c.left_rows);
+        b.plan.SetEstimatedRows(right, c.right_rows);
+        if (c.left_split) {
+            Store(b, left, c.left_rows, c.left_split);
+        }
+        if (c.right_split) {
+            Store(b, right, c.right_rows, c.right_split);
+        }
+        auto plan = b.Lower(SplittingConfig(), /*share=*/false);
+        const auto splits = JoinInputSplits(*plan);
+        CHECK(splits.first == c.expected);
+        CHECK(splits.second == c.expected);
+    }
+}
+
 TEST_CASE("stages: a node split two different ways feeds each consumer its own split") {
     Builder b;
     auto f = b.Filter(b.Scan("t"), 0, 1);
@@ -566,6 +627,145 @@ TEST_CASE("adaptive: a final aggregate over measured partial rows is split by th
     const std::string dsl = dandelion::WriteComposition("q", *r2, cfg, nullptr, {stored}).unwrap().dsl;
     CHECK_MSG(dsl.find("inData = anyEach " + stored + ")") != std::string::npos, dsl);
     CHECK_MSG(dsl.find("inData = all " + stored) == std::string::npos, dsl);
+}
+
+// --- subtrees ---------------------------------------------------------------------------------
+
+namespace {
+
+// The sets `plan` reads, sorted.
+std::vector<std::string> StoredSets(const LogicalPlan &plan) {
+    std::vector<std::string> sets;
+    for (NodeId n : plan.TopologicalOrder()) {
+        if (plan[n].kind == NodeKind::MATERIALIZED) {
+            sets.push_back(plan[n].AsMaterialized().set_ident);
+        }
+    }
+    std::sort(sets.begin(), sets.end());
+    return sets;
+}
+
+// Plans the scans of `b`'s plan and cuts the rest.
+std::vector<Subtree> CutAfterScans(Builder &b, const PlannerConfig &cfg) {
+    PlanNext(b.plan, cfg).unwrap();
+    return CutSubtrees(b.plan, cfg).unwrap();
+}
+
+} // namespace
+
+TEST_CASE("subtrees: joins that don't depend on each other are planned on their own") {
+    Builder b;
+    auto left = b.Join(b.Scan("t"), b.Scan("u"));
+    auto right = b.Join(b.Scan("v"), b.Scan("w"));
+    b.Join(left, right);
+    b.plan.name = "q";
+    PlannerConfig cfg = AdaptiveConfig();
+    auto subtrees = CutAfterScans(b, cfg);
+    CHECK(subtrees.size() == 3);
+
+    const auto first = StoredSets(subtrees[0].plan), second = StoredSets(subtrees[1].plan);
+    CHECK(first.size() == 2);
+    CHECK(second.size() == 2);
+    std::vector<std::string> both;
+    std::set_intersection(first.begin(), first.end(), second.begin(), second.end(), std::back_inserter(both));
+    CHECK(both.empty());
+    CHECK(subtrees[0].plan.name == "q_r0s0");
+    CHECK(subtrees[1].plan.name == "q_r0s1");
+    CHECK(subtrees[2].plan.name == "q");
+    CHECK(subtrees[2].result_set.empty());
+    CHECK((StoredSets(subtrees[2].plan) == std::vector<std::string>{subtrees[0].result_set, subtrees[1].result_set}));
+
+    cfg.adaptive_subtrees = false;
+    CHECK(CutSubtrees(b.plan, cfg).unwrap().size() == 1);
+}
+
+TEST_CASE("subtrees: a subtree writes the split its reader records") {
+    Builder b;
+    auto left = b.Join(b.Scan("t"), b.Scan("u"));
+    auto right = b.Join(b.Scan("v"), b.Scan("w"));
+    b.Join(left, right, JoinKind::INNER, /*lk=*/1, /*rk=*/1);
+    const PlannerConfig cfg = AdaptiveConfig();
+    auto subtrees = CutAfterScans(b, cfg);
+    const LogicalPlan &rest = subtrees.back().plan;
+    size_t read = 0;
+    for (NodeId n : rest.TopologicalOrder()) {
+        if (rest[n].kind != NodeKind::MATERIALIZED) {
+            continue;
+        }
+        const MaterializedInput &m = rest[n].AsMaterialized();
+        CHECK(m.partitions == 4);
+        CHECK(m.keys == std::vector<ColumnId>{rest[n].columns[1].id});
+        CHECK(m.assumed_rows == std::optional<uint64_t>(100));
+        for (Subtree &s : subtrees) {
+            if (s.result_set != m.set_ident) {
+                continue;
+            }
+            // Survives the way to the planner function.
+            auto bytes = SerializeToBuffer(s.plan);
+            auto plan = DeserializeFromBytes<LogicalPlan>(bytes.data(), bytes.size());
+            CHECK(plan.root_split.has_value());
+            auto physical = PlanNext(plan, cfg).unwrap();
+            CHECK(plan.Done());
+            const auto &split = physical->stages[physical->root_idx]->pipeline.output_split;
+            CHECK(split.partitions == 4);
+            CHECK(split.key_columns == std::vector<uint32_t>{1});
+            read++;
+        }
+    }
+    CHECK(read == 2);
+}
+
+TEST_CASE("subtrees: a node several subtrees read is computed once") {
+    Builder b;
+    auto shared = b.Join(b.Scan("t"), b.Scan("u"));
+    auto left = b.Join(shared, b.Scan("v"));
+    auto right = b.Join(shared, b.Scan("w"));
+    b.Join(left, right);
+    auto subtrees = CutAfterScans(b, AdaptiveConfig());
+    CHECK(subtrees.size() == 4);
+    const std::string set = subtrees[0].result_set;
+    int readers = 0;
+    for (size_t i = 1; i < subtrees.size(); i++) {
+        const auto sets = StoredSets(subtrees[i].plan);
+        readers += std::count(sets.begin(), sets.end(), set);
+    }
+    CHECK(readers == 2);
+}
+
+TEST_CASE("subtrees: a chain is only cut below a set that arrives much later") {
+    for (const uint64_t late_rows : {100u, 1000u}) {
+        Builder b;
+        auto chain = b.Join(b.Join(b.Scan("t"), b.Scan("u")), b.Scan("v"));
+        const NodeId late = b.Scan("late");
+        b.plan.SetEstimatedRows(late, late_rows);
+        b.Join(chain, late);
+        const PlannerConfig cfg = AdaptiveConfig();
+        auto subtrees = CutAfterScans(b, cfg);
+        CHECK(subtrees.size() == (late_rows == 1000 ? 2 : 1));
+        if (subtrees.size() == 2) {
+            CHECK(StoredSets(subtrees[0].plan).size() == 3); // not `late`
+            CHECK(StoredSets(subtrees[1].plan).size() == 2);
+        }
+        // Once every set is complete, there is nothing to wait for.
+        for (const auto &set : StoredSets(b.plan)) {
+            b.plan.SetRuntimeStats(set, RuntimeStats{100, 0}).unwrap();
+        }
+        CHECK(CutSubtrees(b.plan, cfg).unwrap().size() == 1);
+    }
+}
+
+TEST_CASE("subtrees: a plan with scans left to run isn't cut") {
+    Builder b;
+    auto left = b.Join(b.Scan("t"), b.Scan("u"));
+    b.Join(left, b.Join(b.Scan("v"), b.Scan("w")));
+    CHECK(CutSubtrees(b.plan, AdaptiveConfig()).unwrap().size() == 1);
+}
+
+TEST_CASE("subtrees: an input computed on the way to the other one isn't cut off") {
+    Builder b;
+    auto j = b.Join(b.Scan("t"), b.Scan("u"));
+    b.Join(j, b.SumBy(j, 0));
+    CHECK(CutAfterScans(b, AdaptiveConfig()).size() == 1);
 }
 
 // --- estimates ----------------------------------------------------------------------------

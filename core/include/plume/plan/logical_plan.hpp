@@ -163,6 +163,8 @@ public:
     std::string name;
     uint32_t aqe_round = 0;
     std::vector<DynamicFilter> dynamic_filters;
+    // How the root's output has to be split, if a plan reading it relies on that.
+    std::optional<Exchange> root_split;
 
 public:
     // Adds a node whose operator already references ColumnIds.
@@ -177,6 +179,7 @@ public:
     // A projection passing every column of `input` on under a new id.
     NodeId AddRename(NodeId input);
 
+    void SetRoot(NodeId node);
     void SetInput(NodeId node, size_t in_idx, NodeId new_input);
     void SetEstimatedRows(NodeId node, std::optional<uint64_t> rows);
 
@@ -200,6 +203,9 @@ public:
 
     // Whether `node` is a projection passing its input's columns on in order (ids may differ).
     bool IsRename(NodeId node) const;
+
+    // Whether `node` is a stored set or a rename of one: a rename folds into its reader's exchange.
+    bool IsStored(NodeId node) const;
 
     std::optional<ColumnSource> TraceStep(NodeId node, ColumnId column) const;
     // The scan column `column` of `node` is read from, if it reaches a scan unchanged.

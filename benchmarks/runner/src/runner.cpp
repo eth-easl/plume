@@ -146,6 +146,7 @@ nlohmann::json PlannerConfigJson(const plan::PlannerConfig &c) {
         {"adaptive", c.adaptive},
         {"maxPlanningRounds", c.max_planning_rounds},
         {"adaptivePolicy", c.adaptive_policy},
+        {"adaptiveSubtrees", c.adaptive_subtrees},
     };
 }
 

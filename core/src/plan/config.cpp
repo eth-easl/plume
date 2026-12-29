@@ -22,6 +22,7 @@ void PlannerConfig::Serialize(duckdb::Serializer &s) const {
     s.WriteProperty(113, "adaptive", adaptive);
     s.WriteProperty(114, "max_planning_rounds", max_planning_rounds);
     s.WriteProperty(115, "adaptive_policy", adaptive_policy);
+    s.WriteProperty(116, "adaptive_subtrees", adaptive_subtrees);
 }
 
 PlannerConfig PlannerConfig::Deserialize(duckdb::Deserializer &d) {
@@ -42,6 +43,7 @@ PlannerConfig PlannerConfig::Deserialize(duckdb::Deserializer &d) {
     cfg.adaptive = d.ReadProperty<bool>(113, "adaptive");
     cfg.max_planning_rounds = d.ReadProperty<uint32_t>(114, "max_planning_rounds");
     cfg.adaptive_policy = d.ReadProperty<std::string>(115, "adaptive_policy");
+    cfg.adaptive_subtrees = d.ReadProperty<bool>(116, "adaptive_subtrees");
     return cfg;
 }
 

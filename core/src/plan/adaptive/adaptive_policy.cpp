@@ -13,15 +13,6 @@ bool IsMaterialized(const LogicalPlan &plan, NodeId n) {
     return plan[n].kind == NodeKind::MATERIALIZED;
 }
 
-// Whether `n` is a stored set or a rename of one: a rename folds into its reader's exchange, so
-// it needs no round of its own.
-bool IsEmitted(const LogicalPlan &plan, NodeId n) {
-    while (plan.IsRename(n)) {
-        n = plan[n].inputs[0];
-    }
-    return IsMaterialized(plan, n);
-}
-
 } // namespace
 
 std::vector<NodeId> EmitAllPolicy::SelectFrontier(const LogicalPlan &plan, const PlannerConfig &config) const {
@@ -38,15 +29,15 @@ std::vector<NodeId> ScansFirstPolicy::SelectFrontier(const LogicalPlan &plan, co
     std::vector<bool> chosen(plan.size(), false);
     std::vector<NodeId> frontier;
     for (NodeId n : plan.TopologicalOrder()) {
-        if (IsEmitted(plan, n)) {
+        if (plan.IsStored(n)) {
             continue;
         }
         const Node &node = plan[n];
         bool inputs_emitted = true;
         bool inputs_ready = true;
         for (NodeId in : node.inputs) {
-            inputs_emitted = inputs_emitted && IsEmitted(plan, in);
-            inputs_ready = inputs_ready && (IsEmitted(plan, in) || chosen[in]);
+            inputs_emitted = inputs_emitted && plan.IsStored(in);
+            inputs_ready = inputs_ready && (plan.IsStored(in) || chosen[in]);
         }
         if (inputs_emitted || (IsStreaming(node.kind) && inputs_ready)) {
             chosen[n] = true;

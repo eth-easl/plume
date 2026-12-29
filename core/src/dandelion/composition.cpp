@@ -4,6 +4,7 @@
 #include "plume/dandelion/dsl.hpp"
 #include "plume/execution/operators/join.hpp"
 #include "plume/parquet/parquet.hpp"
+#include "plume/plan/planner.hpp"
 
 #include <algorithm>
 #include <optional>
@@ -108,7 +109,7 @@ DataItemVec Singleton(const std::string &ident, const DataBuffer &buf) {
 
 class CompositionWriter {
 public:
-    // `remaining`: ends with a planner call planning it (nullptr: none).
+    // `remaining`: ends with a planner call for each of its subtrees (nullptr: none).
     CompositionWriter(std::string name, const PhysicalPlan &plan, const PlannerConfig &config, ClientInputs *client,
                       std::vector<std::string> held_sets, const plan::LogicalPlan *remaining)
         : plan_(plan), config_(config), client_(client), held_sets_(std::move(held_sets)), remaining_(remaining),
@@ -119,7 +120,10 @@ public:
     Result<DandelionComposition> Write() {
         if (remaining_) {
             AddInputSet(kSettingsVar, Singleton("cfg", SerializeToBuffer(config_)));
-            AddInputSet(kPlanVar, Singleton("plan", SerializeToBuffer(*remaining_)));
+            TRY(subtrees_, plan::CutSubtrees(*remaining_, config_));
+            for (size_t i = 0; i < subtrees_.size(); i++) {
+                AddInputSet(PlanVar(i), Singleton("plan", SerializeToBuffer(subtrees_[i].plan)));
+            }
         }
 
         for (const auto &stage : plan_.stages) {
@@ -155,8 +159,10 @@ public:
         if (remaining_ && client_) {
             TRYV(AddPreparedSets(*remaining_));
         }
-        if (remaining_) {
-            dsl_.calls.push_back(PlumePlanner(kSettingsVar, kPlanVar, HeldSets(*remaining_), kResultSet));
+        for (size_t i = 0; i < subtrees_.size(); i++) {
+            const std::string &set = subtrees_[i].result_set;
+            dsl_.calls.push_back(PlumePlanner(kSettingsVar, PlanVar(i), HeldSets(subtrees_[i].plan),
+                                              set.empty() ? kResultSet : set));
         }
         dsl_.outputs = {kResultSet};
         // A planned composition gets the data inputs of the metafunction application (the held
@@ -171,6 +177,11 @@ private:
     // The set a stage writes: without a planner call, the root writes the composition's output.
     std::string OutVar(size_t stage) const {
         return stage == plan_.root_idx && !remaining_ ? kResultSet : plan_.OutputName(stage);
+    }
+
+    // The set holding subtree `i`'s plan.
+    std::string PlanVar(size_t i) const {
+        return i + 1 == subtrees_.size() ? kPlanVar : std::string(kPlanVar) + "_s" + std::to_string(i);
     }
 
     void AddInputSet(const std::string &name, DataItemVec set) {
@@ -365,6 +376,7 @@ private:
     ClientInputs *client_;
     std::vector<std::string> held_sets_;
     const plan::LogicalPlan *remaining_;
+    std::vector<plan::Subtree> subtrees_;
     std::vector<bool> combined_;
     Composition dsl_;
     DandelionComposition comp_;

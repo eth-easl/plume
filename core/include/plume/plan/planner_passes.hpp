@@ -5,7 +5,9 @@
 #include "plume/plan/logical_plan.hpp"
 #include "plume/plan/physical_plan.hpp"
 
+#include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace plume::plan {
@@ -22,6 +24,18 @@ void RescaleEstimates(LogicalPlan &plan);
 // where that pays off. Every node keeps its id for the node producing its output.
 Result<LogicalPlan> PlanExchanges(const LogicalPlan &plan, const std::vector<NodeId> &outputs,
     const PlannerConfig &cfg);
+
+// How a later round reads a node's output.
+struct LaterRead {
+    NodeId exchange;
+    // The exchange's split, over the node's columns.
+    exec::OutputSplit split;
+};
+
+// The exchange `node`'s output is read through in a later round: directly, or past a partial
+// aggregate or key projection. `reads_later` tells which nodes run in a later round.
+std::optional<LaterRead> FindLaterRead(const LogicalPlan &exchanged, NodeId node,
+    const std::function<bool(NodeId)> &reads_later);
 
 // Lowers the subplans of `exchanged` producing `outputs` into stages, cut at the
 // exchanges. `output_stages[i]` holds output i, split as its consumers in later rounds read it.

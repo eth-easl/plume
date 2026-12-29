@@ -42,6 +42,7 @@ Plain `.sql` files under `<suite>/queries/`, referencing tables as `[table]` pla
 | `dynamicFilterMaxValues`, `dynamicFilterBloomBitsPerKey`, `dynamicFilterMaxBloomBytes` | Filter sizing: exact key set limit, Bloom bits per key, Bloom size cap. |
 | `dynamicFilterMaxChainDepth` | Maximum length of a chain of dynamic filters. |
 | `adaptive`, `maxPlanningRounds`, `adaptivePolicy` | Adaptive multi-round planning (default off; `adaptivePolicy`: `scans_first` or `emit_all`). |
+| `adaptiveSubtrees` | Plans independent subtrees by a planner call each, so they don't wait for each other (default on). |
 | `scaleFactor` | Scale-factor label used to look up expected checksums (trace mode uses its own column). |
 | `runTag` | Label written to the run file that groups runs on the dashboard (default: `adaptive`/`static`). |
 | `suite` | Suite label for the run file (default: parent dir name of `queryStoragePrefix`, e.g. `tpch`). |

@@ -44,6 +44,19 @@ ReferenceMap PositionsIn(const Node &node) {
     };
 }
 
+// A split of `node`'s output by `keys` (columns of `node`).
+exec::OutputSplit SplitOver(const Node &node, const std::vector<ColumnId> &keys, uint32_t partitions) {
+    if (partitions <= 1) {
+        return exec::OutputSplit{};
+    }
+    exec::OutputSplit split;
+    split.partitions = partitions;
+    for (ColumnId k : keys) {
+        split.key_columns.push_back(*node.PositionOf(k));
+    }
+    return split;
+}
+
 class PhysicalPlanBuilder {
 public:
     PhysicalPlanBuilder(const LogicalPlan &exchanged, uint32_t round, const PlannerConfig &cfg)
@@ -60,6 +73,10 @@ public:
         for (NodeId node : outputs) {
             if (node == exchanged_.root) {
                 physical_->root_idx = stage_of_.at(node);
+                if (const auto &split = exchanged_.root_split) {
+                    physical_->root_idx = ApplySplit(physical_->root_idx,
+                                                     SplitOver(exchanged_[node], split->keys, split->partitions));
+                }
                 physical_->output_schema = exchanged_[node].OutputSchema();
                 physical_->output_stages.push_back(physical_->root_idx);
             } else {
@@ -147,19 +164,6 @@ private:
         return idx;
     }
 
-    // A split of `node`'s output by `keys` (columns of `node`).
-    static exec::OutputSplit SplitOver(const Node &node, const std::vector<ColumnId> &keys, uint32_t partitions) {
-        if (partitions <= 1) {
-            return exec::OutputSplit{};
-        }
-        exec::OutputSplit split;
-        split.partitions = partitions;
-        for (ColumnId k : keys) {
-            split.key_columns.push_back(*node.PositionOf(k));
-        }
-        return split;
-    }
-
     exec::OutputSplit SplitOf(NodeId exchange) const {
         const Node &x = exchanged_[exchange];
         return SplitOver(x, x.AsExchange().keys, x.AsExchange().partitions);
@@ -178,37 +182,17 @@ private:
         return PassThroughStage(producer, split, /*copy=*/false);
     }
 
-    // The stage holding `node`'s output for later rounds, split by an exchange they read it
-    // through (directly, or past a partial aggregate or key projection of this round's graph).
+    // The stage holding `node`'s output for later rounds, split by an exchange they read it through.
     Result<size_t> SplitForLaterRounds(NodeId node) {
         const size_t producer = stage_of_.at(node);
-        auto unlowered = [this](NodeId n) { return stage_of_.count(n) == 0; };
-        for (NodeId c : exchanged_.Consumers()[node]) {
-            if (exchanged_[c].kind != NodeKind::EXCHANGE) {
-                continue;
-            }
-            const auto &readers = exchanged_.Consumers()[c];
-            if (std::any_of(readers.begin(), readers.end(), unlowered)) {
-                return SourceOf(c);
-            }
+        const auto read = FindLaterRead(exchanged_, node, [this](NodeId n) { return stage_of_.count(n) == 0; });
+        if (!read) {
+            return producer;
         }
-        for (NodeId c : exchanged_.Consumers()[node]) {
-            if (exchanged_[c].kind == NodeKind::EXCHANGE || !unlowered(c)) {
-                continue;
-            }
-            for (NodeId x : exchanged_.Consumers()[c]) {
-                if (exchanged_[x].kind != NodeKind::EXCHANGE) {
-                    continue;
-                }
-                const Exchange &exchange = exchanged_[x].AsExchange();
-                const bool passed_through = std::all_of(exchange.keys.begin(), exchange.keys.end(),
-                                                        [&](ColumnId k) { return exchanged_[node].Outputs(k); });
-                if (passed_through) {
-                    return ApplySplit(producer, SplitOver(exchanged_[node], exchange.keys, exchange.partitions));
-                }
-            }
+        if (exchanged_[read->exchange].inputs[0] == node) {
+            return SourceOf(read->exchange); // this round's readers may use it too
         }
-        return producer;
+        return ApplySplit(producer, read->split);
     }
 
     // The stage whose output carries the exchange's split.
@@ -349,6 +333,37 @@ private:
 };
 
 } // namespace
+
+std::optional<LaterRead> FindLaterRead(const LogicalPlan &exchanged, NodeId node,
+        const std::function<bool(NodeId)> &reads_later) {
+    const auto &consumers = exchanged.Consumers();
+    for (NodeId c : consumers[node]) {
+        if (exchanged[c].kind != NodeKind::EXCHANGE) {
+            continue;
+        }
+        if (std::any_of(consumers[c].begin(), consumers[c].end(), reads_later)) {
+            const Exchange &exchange = exchanged[c].AsExchange();
+            return LaterRead{c, SplitOver(exchanged[c], exchange.keys, exchange.partitions)};
+        }
+    }
+    for (NodeId c : consumers[node]) {
+        if (exchanged[c].kind == NodeKind::EXCHANGE || !reads_later(c)) {
+            continue;
+        }
+        for (NodeId x : consumers[c]) {
+            if (exchanged[x].kind != NodeKind::EXCHANGE) {
+                continue;
+            }
+            const Exchange &exchange = exchanged[x].AsExchange();
+            const bool passed_through = std::all_of(exchange.keys.begin(), exchange.keys.end(),
+                                                    [&](ColumnId k) { return exchanged[node].Outputs(k); });
+            if (passed_through) {
+                return LaterRead{x, SplitOver(exchanged[node], exchange.keys, exchange.partitions)};
+            }
+        }
+    }
+    return std::nullopt;
+}
 
 Result<std::unique_ptr<PhysicalPlan>> ToPhysicalPlan(const LogicalPlan &exchanged, const std::vector<NodeId> &outputs,
         uint32_t round, const PlannerConfig &cfg) {

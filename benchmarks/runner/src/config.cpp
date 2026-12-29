@@ -151,6 +151,9 @@ Result<BenchmarkConfig> BenchmarkConfig::FromJsonFile(const std::string &path) {
         if (data.contains("adaptivePolicy")) {
             cfg.planner_config.adaptive_policy = data.at("adaptivePolicy").get<std::string>();
         }
+        if (data.contains("adaptiveSubtrees")) {
+            cfg.planner_config.adaptive_subtrees = data.at("adaptiveSubtrees").get<bool>();
+        }
         if (data.contains("fetcherThreads")) {
             cfg.fetcher_threads = data.at("fetcherThreads").get<size_t>();
         }
