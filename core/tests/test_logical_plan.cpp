@@ -595,6 +595,34 @@ TEST_CASE("estimates: a join scales with the sides whose rows it keeps") {
     CHECK(b.plan[right_semi].estimated_rows == 150u);
 }
 
+TEST_CASE("estimates: fewer dimension rows than estimated don't lower a join's estimate") {
+    // As q97: 20% of `date_dim` estimated, 0.5% measured, but the join already counts a fifth of the
+    // sales, which only reference a few years of the dimension.
+    Builder b;
+    const NodeId fact = b.Scan("fact");
+    b.plan.SetEstimatedRows(fact, 28'800'000);
+    const NodeId dim = b.Scan("dim");
+    b.plan.SetEstimatedRows(dim, 14'609);
+    const NodeId shrunk = b.Join(fact, dim);
+    b.plan.SetEstimatedRows(shrunk, 5'760'000);
+    const NodeId grown = b.Join(dim, fact); // the larger side on the right: same rule
+    b.plan.SetEstimatedRows(grown, 5'760'000);
+    b.CrossProduct(shrunk, grown);
+    b.plan.Materialize(fact, MaterializedInput{"out_f", {}, 1, std::nullopt, 28'800'000});
+    b.plan.Materialize(dim, MaterializedInput{"out_d", {}, 1, std::nullopt, 14'609});
+    b.plan.SetRuntimeStats("out_f", RuntimeStats{28'800'000, 0}).unwrap();
+    b.plan.SetRuntimeStats("out_d", RuntimeStats{365, 0}).unwrap();
+
+    RescaleEstimates(b.plan);
+    CHECK(b.plan[shrunk].estimated_rows == 5'760'000u);
+    CHECK(b.plan[grown].estimated_rows == 5'760'000u);
+
+    // More dimension rows than estimated still raise it.
+    b.plan.Materialize(dim, MaterializedInput{"out_d", {}, 1, RuntimeStats{29'218, 0}, 14'609});
+    RescaleEstimates(b.plan);
+    CHECK(b.plan[shrunk].estimated_rows == 11'520'000u);
+}
+
 TEST_CASE("estimates: without measured rows nothing changes") {
     Builder b;
     const NodeId agg = b.SumBy(b.Join(b.Scan("t"), b.Scan("u")), 0);

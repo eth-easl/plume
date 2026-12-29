@@ -67,7 +67,20 @@ void RescaleEstimates(LogicalPlan &plan) {
             break;
         case NodeKind::JOIN: {
             const auto side = KeptSide(node.Op<exec::JoinTemplate>().kind);
-            f = side ? factor[node.inputs[*side]] : factor[node.inputs[0]] * factor[node.inputs[1]];
+            if (side) {
+                f = factor[node.inputs[*side]];
+                break;
+            }
+            // The rows follow the larger (fact) side. The smaller (dimension) side's correction only
+            // raises the estimate: fewer dimension rows than estimated need not mean fewer matches,
+            // because the fact keys may cover only part of it (one year of `date_dim` is 0.5% of its
+            // rows but 20% of the sales). An underestimate costs serial work, an overestimate only
+            // some small tasks.
+            const auto rows = [&](NodeId in) { return plan[in].estimated_rows.value_or(0); };
+            const NodeId left = node.inputs[0], right = node.inputs[1];
+            const bool left_larger = rows(left) >= rows(right);
+            const NodeId larger = left_larger ? left : right, smaller = left_larger ? right : left;
+            f = factor[larger] * std::max(factor[smaller], 1.0);
             break;
         }
         case NodeKind::UNION: {
