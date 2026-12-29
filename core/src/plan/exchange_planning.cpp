@@ -215,6 +215,24 @@ private:
         }
     }
 
+    // The split count of a join of `left` and `right`. A stored side split by its join keys is read as
+    // it is if the join adopts its count. The larger side's count is adopted: splitting it again costs
+    // a pass over most of the join's input. The smaller side's only if the join gets enough tasks from
+    // it: a small stored dimension mustn't make the join with a large fact table run in few tasks.
+    uint32_t JoinSplits(NodeId left, const std::vector<ColumnId> &left_keys, NodeId right,
+            const std::vector<ColumnId> &right_keys) const {
+        const uint32_t wanted = Splits(std::max(Rows(left), Rows(right)));
+        auto larger = MaterializedPartitions(left, left_keys);
+        auto smaller = MaterializedPartitions(right, right_keys);
+        if (Rows(right) > Rows(left)) {
+            std::swap(larger, smaller);
+        }
+        if (larger) {
+            return *larger;
+        }
+        return smaller && *smaller >= wanted ? *smaller : wanted;
+    }
+
     Result<void> PlanJoin(NodeId j) {
         const Node &node = graph_[j];
         const auto &join = node.Op<exec::JoinTemplate>();
@@ -231,9 +249,7 @@ private:
             TRY(probe, AddExchange(left, join.left_keys, splits));
             TRY(build, AddExchange(right, {}, 1));
         } else {
-            const uint32_t splits = MaterializedPartitions(left, join.left_keys)
-                                        .value_or(MaterializedPartitions(right, join.right_keys)
-                                                      .value_or(Splits(std::max(Rows(left), Rows(right)))));
+            const uint32_t splits = JoinSplits(left, join.left_keys, right, join.right_keys);
             TRY(probe, AddExchange(left, join.left_keys, splits));
             TRY(build, AddExchange(right, join.right_keys, splits));
         }
