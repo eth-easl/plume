@@ -20,7 +20,7 @@
     "resultsPrefix": "~/plume_results/tpcds/local_single_sf10_adaptive",
     "debugPrints": false,
     "maxSplits": 12,
-    "targetRowsPerSplit": 131072,
+    "targetRowsPerSplit": 32768,
     "dynamicFilter": true,
     "adaptive": true,
     "maxPlanningRounds": 16,
