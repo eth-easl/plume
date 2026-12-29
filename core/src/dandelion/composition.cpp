@@ -208,8 +208,11 @@ private:
         // Dandelion only runs a function once every non-optional input holds an item.
         const bool optional = stage.RunsOnEmptyInput(in_idx);
         // An unsplit set holds an item per task that wrote it: repartitioning it needs no single task
-        // reading all of them. Dandelion groups the items into as many invocations as it sees fit.
-        const char *unkeyed = SplitsRowWise(stage) ? "anyEach" : "all";
+        // reading all of them. Dandelion groups the items into as many invocations as it sees fit, but
+        // only those it has: an `anyEach` input doesn't block, so a set this round still writes would
+        // be sharded batch by batch as its tasks finish. Only a set an earlier round stored arrives whole.
+        const bool stored = plan_.stages[input]->IsMaterialized();
+        const char *unkeyed = stored && SplitsRowWise(stage) ? "anyEach" : "all";
         return {keyed ? "keyed" : unkeyed, {plan_.OutputName(input)}, optional};
     }
 

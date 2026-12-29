@@ -378,6 +378,22 @@ TEST_CASE("stages: a node split two different ways feeds each consumer its own s
     CHECK(CountOps(*plan, OpType::FILTER) == 1);
 }
 
+TEST_CASE("stages: a set the same round still writes is never read item by item") {
+    // The shared join is read by two filters, each split another way: through a gather of the join's
+    // unsplit output, which its tasks are still writing.
+    Builder b;
+    auto j = b.Join(b.Scan("t"), b.Scan("u"));
+    auto j0 = b.Join(b.Filter(j, 1, 1), b.Scan("v0"), JoinKind::INNER, 1, 0);
+    auto j1 = b.Join(b.Filter(j, 1, 2), b.Scan("v1"), JoinKind::INNER, 1, 0);
+    b.CrossProduct(j0, j1);
+    auto plan = b.Lower(SplittingConfig());
+    const std::string dsl = dandelion::WriteComposition("q", *plan, SplittingConfig(), nullptr).unwrap().dsl;
+    // Read as `anyEach`, Dandelion would shard every batch the join's tasks push on its own.
+    CHECK_MSG(dsl.find("FILTER(b = 1) · split 4\n  plume_stage (template = all st_3, inData = all out_2)") !=
+                  std::string::npos, dsl);
+    CHECK_MSG(dsl.find("anyEach") == std::string::npos, dsl);
+}
+
 // --- adaptive rounds ----------------------------------------------------------------------
 
 namespace {
