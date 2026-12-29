@@ -7,6 +7,7 @@
 #include "plume/execution/operators/limit.hpp"
 #include "plume/execution/operators/projection.hpp"
 #include "plume/expression/expression.hpp"
+#include "plume/dandelion/composition.hpp"
 #include "plume/plan/logical_plan.hpp"
 #include "plume/plan/planner.hpp"
 #include "plume/plan/planner_passes.hpp"
@@ -543,6 +544,12 @@ TEST_CASE("adaptive: a final aggregate over measured partial rows is split by th
         final_split = r2->stages[s->input_stages[0]]->pipeline.output_split.partitions == 4;
     }
     CHECK(final_split); // the final phase runs 4-way, not in one task
+
+    // The unsplit partial rows are repartitioned item by item, not by one task reading them all.
+    const std::string stored = r1->OutputName(partial);
+    const std::string dsl = dandelion::WriteComposition("q", *r2, cfg, nullptr, {stored}).unwrap().dsl;
+    CHECK_MSG(dsl.find("inData = anyEach " + stored + ")") != std::string::npos, dsl);
+    CHECK_MSG(dsl.find("inData = all " + stored) == std::string::npos, dsl);
 }
 
 // --- estimates ----------------------------------------------------------------------------
@@ -555,8 +562,7 @@ TEST_CASE("estimates: a stored set's measured rows rescale the estimates of its 
     b.plan.SetEstimatedRows(small, 20);
     const NodeId large = b.SumBy(f, 1, 0); // 100 groups estimated
     b.CrossProduct(small, large);
-    b.plan.Materialize(f, MaterializedInput{"out_0", {}, 1, std::nullopt});
-    CHECK(b.plan[f].AsMaterialized().assumed_rows == 50u);
+    b.plan.Materialize(f, MaterializedInput{"out_0", {}, 1, std::nullopt, 50});
     b.plan.SetRuntimeStats("out_0", RuntimeStats{500, 0}).unwrap();
 
     RescaleEstimates(b.plan);
@@ -578,8 +584,8 @@ TEST_CASE("estimates: a join scales with the sides whose rows it keeps") {
     const NodeId right_semi = b.Join(l, r, JoinKind::RIGHT_SEMI);
     b.plan.SetEstimatedRows(right_semi, 50);
     b.CrossProduct(b.CrossProduct(inner, semi), right_semi);
-    b.plan.Materialize(l, MaterializedInput{"out_l", {}, 1, std::nullopt});
-    b.plan.Materialize(r, MaterializedInput{"out_r", {}, 1, std::nullopt});
+    b.plan.Materialize(l, MaterializedInput{"out_l", {}, 1, std::nullopt, 100});
+    b.plan.Materialize(r, MaterializedInput{"out_r", {}, 1, std::nullopt, 100});
     b.plan.SetRuntimeStats("out_l", RuntimeStats{1000, 0}).unwrap(); // 10x
     b.plan.SetRuntimeStats("out_r", RuntimeStats{300, 0}).unwrap();  // 3x
 

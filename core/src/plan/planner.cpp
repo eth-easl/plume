@@ -7,6 +7,7 @@
 #include "aggregate_phases.hpp"
 
 #include <algorithm>
+#include <unordered_set>
 
 namespace plume::plan {
 
@@ -158,11 +159,35 @@ Result<bool> PullPartialAggregates(LogicalPlan &plan, const std::vector<bool> &f
     return split;
 }
 
+// Whether the round computing `node` scans one of `targets` on the way: a dynamic filter prunes it.
+bool ReadsPrunedScan(const LogicalPlan &plan, NodeId node, const std::unordered_set<NodeId> &targets) {
+    std::vector<NodeId> stack{node};
+    std::unordered_set<NodeId> seen;
+    while (!stack.empty()) {
+        const NodeId n = stack.back();
+        stack.pop_back();
+        if (!seen.insert(n).second || plan[n].kind == NodeKind::MATERIALIZED) {
+            continue;
+        }
+        if (targets.count(n)) {
+            return true;
+        }
+        stack.insert(stack.end(), plan[n].inputs.begin(), plan[n].inputs.end());
+    }
+    return false;
+}
+
 // The set a round output is stored in, split as its stage writes it.
-MaterializedInput StoredOutput(const LogicalPlan &plan, NodeId node, const PhysicalPlan &physical, size_t stage) {
+// A set holding rows a dynamic filter pruned assumes no row count: its estimate leaves the pruning to
+// the join the filter serves, whose estimate already counts it, so its measured rows correct nothing.
+MaterializedInput StoredOutput(const LogicalPlan &plan, NodeId node, const PhysicalPlan &physical, size_t stage,
+        bool pruned) {
     const exec::OutputSplit &split = physical.stages[stage]->pipeline.output_split;
     MaterializedInput input;
     input.set_ident = physical.OutputName(stage);
+    if (!pruned) {
+        input.assumed_rows = plan[node].estimated_rows;
+    }
     input.partitions = std::max<uint32_t>(split.partitions, 1);
     if (input.partitions > 1) {
         for (uint32_t k : split.key_columns) {
@@ -217,9 +242,18 @@ Result<std::unique_ptr<PhysicalPlan>> PlanNext(LogicalPlan &plan, const PlannerC
     TRY(auto physical, ToPhysicalPlan(exchanged, outputs, plan.aqe_round, cfg));
 
     // Filters are decided per round: the nodes they refer to are gone from now on.
+    std::unordered_set<NodeId> filter_targets;
+    for (const DynamicFilter &f : plan.dynamic_filters) {
+        filter_targets.insert(f.target);
+    }
+    std::vector<bool> pruned(outputs.size());
+    for (size_t i = 0; i < outputs.size(); i++) {
+        pruned[i] = ReadsPrunedScan(plan, outputs[i], filter_targets);
+    }
     plan.dynamic_filters.clear();
     for (size_t i = 0; i < outputs.size(); i++) {
-        plan.Materialize(outputs[i], StoredOutput(plan, outputs[i], *physical, physical->output_stages[i]));
+        plan.Materialize(outputs[i],
+                         StoredOutput(plan, outputs[i], *physical, physical->output_stages[i], pruned[i]));
     }
     plan.aqe_round++;
     return physical;

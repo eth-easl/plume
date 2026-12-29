@@ -315,9 +315,6 @@ void LogicalPlan::Materialize(NodeId node, MaterializedInput input) {
     Node &n = nodes_[node];
     n.kind = NodeKind::MATERIALIZED;
     n.inputs.clear();
-    if (!input.assumed_rows) {
-        input.assumed_rows = n.estimated_rows;
-    }
     if (input.stats && input.stats->rows != kUndefinedRows) {
         n.estimated_rows = input.stats->rows;
     }

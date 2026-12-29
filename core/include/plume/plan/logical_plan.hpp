@@ -92,7 +92,7 @@ struct MaterializedInput {
     // Known once the round writing the set has run.
     std::optional<RuntimeStats> stats;
     // The rows the estimates of the set's readers assume: its estimate when it was stored, until
-    // `RescaleEstimates` corrects the readers by the measured rows.
+    // `RescaleEstimates` corrects the readers by the measured rows. Unset: learn nothing from them.
     std::optional<uint64_t> assumed_rows;
 };
 

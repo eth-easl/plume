@@ -27,7 +27,7 @@ extern const FunctionDecl kPlumePlanner;
 
 // How a function input reads its set(s).
 struct Input {
-    std::string mode; // all, keyed, each or anyKeyed
+    std::string mode; // all, keyed, each, anyEach or anyKeyed
     std::vector<std::string> sets;
     // The function also runs if the set(s) hold no item.
     bool optional = false;

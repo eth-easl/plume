@@ -5,6 +5,7 @@
 #include "plume/execution/operators/join.hpp"
 #include "plume/parquet/parquet.hpp"
 
+#include <algorithm>
 #include <optional>
 
 namespace plume::dandelion {
@@ -13,6 +14,7 @@ using plan::LeafStage;
 using plan::PhysicalPlan;
 using plan::PlannerConfig;
 using plan::SourceType;
+using plan::StageType;
 using plan::Stage;
 
 namespace {
@@ -187,12 +189,28 @@ private:
         return in;
     }
 
+    // Whether `stage` only splits its one input row by row: filters, projections and expands before
+    // its output split. Its rows can then be split in any number of invocations, each over some items.
+    static bool SplitsRowWise(const Stage &stage) {
+        if (stage.type != StageType::COMMON || stage.input_stages.size() != 1 || stage.ProducesDynFilter() ||
+            stage.pipeline.output_split.partitions <= 1) {
+            return false;
+        }
+        return std::all_of(stage.pipeline.operators.begin(), stage.pipeline.operators.end(), [](const auto &op) {
+            return op->type == exec::OpType::FILTER || op->type == exec::OpType::PROJECTION ||
+                   op->type == exec::OpType::EXPAND;
+        });
+    }
+
     // How a stage reads the output of `input` as its input `in_idx`.
     Input StageInput(const Stage &stage, size_t in_idx, size_t input) const {
         const bool keyed = plan_.stages[input]->pipeline.output_split.partitions > 1;
         // Dandelion only runs a function once every non-optional input holds an item.
         const bool optional = stage.RunsOnEmptyInput(in_idx);
-        return {keyed ? "keyed" : "all", {plan_.OutputName(input)}, optional};
+        // An unsplit set holds an item per task that wrote it: repartitioning it needs no single task
+        // reading all of them. Dandelion groups the items into as many invocations as it sees fit.
+        const char *unkeyed = SplitsRowWise(stage) ? "anyEach" : "all";
+        return {keyed ? "keyed" : unkeyed, {plan_.OutputName(input)}, optional};
     }
 
     // The sets the scans of later rounds read.

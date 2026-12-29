@@ -7,6 +7,7 @@
 #include "plume/plan/dynamic_filter_candidates.hpp"
 #include "plume/plan/logical_plan.hpp"
 #include "plume/plan/planner.hpp"
+#include "plume/plan/planner_passes.hpp"
 #include "plume/plan/transfer/join_graph.hpp"
 #include "plume/plan/transfer/relation.hpp"
 
@@ -378,6 +379,35 @@ TEST_CASE("transfer: a decided filter taps the source relation's top and links t
     CHECK(ops.size() >= 2);
     CHECK(dynamic_cast<const FilterTemplate *>(ops[ops.size() - 2].get()) != nullptr);
     CHECK(dynamic_cast<const DynamicFilterBuildTemplate *>(ops.back().get()) != nullptr);
+}
+
+// --- estimates ----------------------------------------------------------------------------
+
+TEST_CASE("transfer: rows a dynamic filter pruned don't rescale the estimates of the join it serves") {
+    Graph g;
+    const NodeId t = g.Parquet("t", 100'000, 100'000);
+    const NodeId bf = g.Filter(g.Parquet("b", 1000, 1000), 50);
+    const NodeId j = g.Join(t, bf);
+    g.plan.SetEstimatedRows(j, 5000); // the join's estimate already counts the filter's selectivity
+    PlannerConfig cfg;
+    cfg.adaptive = true;
+    cfg.adaptive_policy = "scans_first";
+
+    auto r0 = PlanNext(g.plan, cfg).unwrap();
+    bool t_filtered = false;
+    for (const auto &s : r0->stages) {
+        t_filtered |= s->IsLeaf() && static_cast<const LeafStage &>(*s).scan->source->name == "t" &&
+                      !s->dynamic_filter_inputs.empty();
+    }
+    CHECK(t_filtered);
+    CHECK(g.plan[t].kind == NodeKind::MATERIALIZED && g.plan[bf].kind == NodeKind::MATERIALIZED);
+    CHECK(!g.plan[t].AsMaterialized().assumed_rows); // pruned: compares with no estimate
+    CHECK(g.plan[bf].AsMaterialized().assumed_rows == 50u);
+
+    g.plan.SetRuntimeStats(g.plan[t].AsMaterialized().set_ident, RuntimeStats{20'000, 0}).unwrap(); // pruned
+    g.plan.SetRuntimeStats(g.plan[bf].AsMaterialized().set_ident, RuntimeStats{100, 0}).unwrap();   // 2x
+    RescaleEstimates(g.plan);
+    CHECK(g.plan[j].estimated_rows == 10'000u); // only the build side's 2x, not also the pruning's 1/5
 }
 
 int main() {
