@@ -91,6 +91,9 @@ struct MaterializedInput {
     uint32_t partitions = 1;
     // Known once the round writing the set has run.
     std::optional<RuntimeStats> stats;
+    // The rows the estimates of the set's readers assume: its estimate when it was stored, until
+    // `RescaleEstimates` corrects the readers by the measured rows.
+    std::optional<uint64_t> assumed_rows;
 };
 
 using SharedOpTempl = std::shared_ptr<exec::OperatorTemplate>;

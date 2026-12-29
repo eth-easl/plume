@@ -51,6 +51,7 @@ set(PLUME_CORE_PLAN_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/aggregate_phases.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/config.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/dynamic_filter_candidates.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/estimates.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/exchange_planning.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/logical_plan.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/plan/operator_refs.cpp

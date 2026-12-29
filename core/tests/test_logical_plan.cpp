@@ -519,6 +519,84 @@ TEST_CASE("adaptive: an aggregate needing a different key still gets a partial p
     }
 }
 
+TEST_CASE("adaptive: a final aggregate over measured partial rows is split by them") {
+    Builder b;
+    const NodeId agg = b.SumBy(b.Join(b.Scan("t"), b.Scan("u")), 1, 0); // a non-key column
+    b.plan.SetEstimatedRows(agg, 10);                                    // one split, by the estimate
+    const PlannerConfig cfg = AdaptiveConfig();
+
+    PlanNext(b.plan, cfg).unwrap();
+    auto r1 = PlanNext(b.plan, cfg).unwrap();
+    CHECK(JoinStageOps(*r1) == (std::vector<OpType>{OpType::JOIN, OpType::AGGREGATE})); // partial
+    const size_t partial = r1->output_stages[0];
+    CHECK(r1->stages[partial]->pipeline.output_split.partitions == 1);
+    b.plan.SetRuntimeStats(r1->OutputName(partial), RuntimeStats{1000, 0}).unwrap();
+
+    auto r2 = PlanNext(b.plan, cfg).unwrap();
+    CHECK(b.plan.Done());
+    bool final_split = false;
+    for (auto &s : r2->stages) {
+        if (s->IsMaterialized() || s->pipeline.operators.empty() ||
+            s->pipeline.operators[0]->type != OpType::AGGREGATE) {
+            continue;
+        }
+        final_split = r2->stages[s->input_stages[0]]->pipeline.output_split.partitions == 4;
+    }
+    CHECK(final_split); // the final phase runs 4-way, not in one task
+}
+
+// --- estimates ----------------------------------------------------------------------------
+
+TEST_CASE("estimates: a stored set's measured rows rescale the estimates of its readers") {
+    Builder b;
+    const NodeId f = b.Filter(b.Scan("t"), 0, 1);
+    b.plan.SetEstimatedRows(f, 50);
+    const NodeId small = b.SumBy(f, 0);
+    b.plan.SetEstimatedRows(small, 20);
+    const NodeId large = b.SumBy(f, 1, 0); // 100 groups estimated
+    b.CrossProduct(small, large);
+    b.plan.Materialize(f, MaterializedInput{"out_0", {}, 1, std::nullopt});
+    CHECK(b.plan[f].AsMaterialized().assumed_rows == 50u);
+    b.plan.SetRuntimeStats("out_0", RuntimeStats{500, 0}).unwrap();
+
+    RescaleEstimates(b.plan);
+    CHECK(b.plan[small].estimated_rows == 200u); // 10x
+    CHECK(b.plan[large].estimated_rows == 500u); // 10x, but no more groups than input rows
+    CHECK(b.plan[f].AsMaterialized().assumed_rows == 500u);
+    RescaleEstimates(b.plan); // the correction is applied once
+    CHECK(b.plan[small].estimated_rows == 200u);
+    CHECK(b.plan[large].estimated_rows == 500u);
+}
+
+TEST_CASE("estimates: a join scales with the sides whose rows it keeps") {
+    Builder b;
+    const NodeId l = b.Scan("l");
+    const NodeId r = b.Scan("r");
+    const NodeId inner = b.Join(l, r);
+    const NodeId semi = b.Join(l, r, JoinKind::SEMI);
+    b.plan.SetEstimatedRows(semi, 50);
+    const NodeId right_semi = b.Join(l, r, JoinKind::RIGHT_SEMI);
+    b.plan.SetEstimatedRows(right_semi, 50);
+    b.CrossProduct(b.CrossProduct(inner, semi), right_semi);
+    b.plan.Materialize(l, MaterializedInput{"out_l", {}, 1, std::nullopt});
+    b.plan.Materialize(r, MaterializedInput{"out_r", {}, 1, std::nullopt});
+    b.plan.SetRuntimeStats("out_l", RuntimeStats{1000, 0}).unwrap(); // 10x
+    b.plan.SetRuntimeStats("out_r", RuntimeStats{300, 0}).unwrap();  // 3x
+
+    RescaleEstimates(b.plan);
+    CHECK(b.plan[inner].estimated_rows == 3000u);
+    CHECK(b.plan[semi].estimated_rows == 500u);
+    CHECK(b.plan[right_semi].estimated_rows == 150u);
+}
+
+TEST_CASE("estimates: without measured rows nothing changes") {
+    Builder b;
+    const NodeId agg = b.SumBy(b.Join(b.Scan("t"), b.Scan("u")), 0);
+    b.plan.SetEstimatedRows(agg, 7);
+    RescaleEstimates(b.plan);
+    CHECK(b.plan[agg].estimated_rows == 7u);
+}
+
 // --- dynamic filter taps ------------------------------------------------------------------
 
 TEST_CASE("stages: a dynamic filter links its build stage to the target leaf") {

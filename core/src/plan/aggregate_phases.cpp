@@ -50,6 +50,8 @@ Result<AggregatePhases> AddAggregatePhases(LogicalPlan &plan, NodeId a) {
     Node partial_node;
     partial_node.kind = NodeKind::AGGREGATE;
     partial_node.inputs = {original.inputs[0]};
+    // The group count: what the partial rows, once measured, correct the final's estimate against.
+    partial_node.estimated_rows = original.estimated_rows;
     Node final_node;
     final_node.kind = NodeKind::AGGREGATE;
     final_node.estimated_rows = original.estimated_rows;

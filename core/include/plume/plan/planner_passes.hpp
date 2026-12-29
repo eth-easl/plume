@@ -14,6 +14,10 @@ namespace plume::plan {
 // pushed filter, then every node equal to an earlier one modulo renames.
 Result<void> ShareSubplans(LogicalPlan &plan, const PlannerConfig &cfg);
 
+// Corrects the estimates of the nodes no round has run yet by the measured rows of the stored sets
+// they read: each estimate is scaled by measured / assumed rows of its stored inputs.
+void RescaleEstimates(LogicalPlan &plan);
+
 // Places exchanges, picks partition counts and splits aggregates into partial and final phases
 // where that pays off. Every node keeps its id for the node producing its output.
 Result<LogicalPlan> PlanExchanges(const LogicalPlan &plan, const std::vector<NodeId> &outputs,

@@ -181,6 +181,8 @@ Result<std::unique_ptr<PhysicalPlan>> PlanNext(LogicalPlan &plan, const PlannerC
     if (plan.aqe_round == 0) {
         TRYV(ShareSubplans(plan, cfg));
     }
+    // Before anything reads the estimates: the policy, dynamic filters and split counts.
+    RescaleEstimates(plan);
 
     std::vector<NodeId> proposal;
     if (cfg.adaptive && plan.aqe_round + 1 < cfg.max_planning_rounds) {

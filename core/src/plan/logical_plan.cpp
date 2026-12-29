@@ -315,6 +315,9 @@ void LogicalPlan::Materialize(NodeId node, MaterializedInput input) {
     Node &n = nodes_[node];
     n.kind = NodeKind::MATERIALIZED;
     n.inputs.clear();
+    if (!input.assumed_rows) {
+        input.assumed_rows = n.estimated_rows;
+    }
     if (input.stats && input.stats->rows != kUndefinedRows) {
         n.estimated_rows = input.stats->rows;
     }
@@ -571,6 +574,8 @@ void WriteMaterialized(duckdb::Serializer &s, const MaterializedInput &m) {
         s.WriteProperty(104, "rows", m.stats->rows);
         s.WriteProperty(105, "bytes", m.stats->bytes);
     }
+    s.WriteProperty(106, "has_assumed_rows", m.assumed_rows.has_value());
+    s.WriteProperty(107, "assumed_rows", m.assumed_rows.value_or(0));
 }
 
 MaterializedInput ReadMaterialized(duckdb::Deserializer &d) {
@@ -583,6 +588,11 @@ MaterializedInput ReadMaterialized(duckdb::Deserializer &d) {
         stats.rows = d.ReadProperty<uint64_t>(104, "rows");
         stats.bytes = d.ReadProperty<uint64_t>(105, "bytes");
         m.stats = stats;
+    }
+    if (d.ReadProperty<bool>(106, "has_assumed_rows")) {
+        m.assumed_rows = d.ReadProperty<uint64_t>(107, "assumed_rows");
+    } else {
+        d.ReadProperty<uint64_t>(107, "assumed_rows");
     }
     return m;
 }
