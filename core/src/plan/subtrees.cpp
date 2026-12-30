@@ -52,7 +52,14 @@ private:
         if (node.kind != NodeKind::MATERIALIZED || node.AsMaterialized().stats) {
             return 0;
         }
-        return static_cast<double>(node.estimated_rows.value_or(0)) * static_cast<double>(node.columns.size());
+        // A scan's estimate may be on the rename above it instead of on the scan itself.
+        std::optional<uint64_t> rows = node.estimated_rows;
+        for (NodeId consumer : plan_.Consumers()[n]) {
+            if (!rows && plan_.IsRename(consumer)) {
+                rows = plan_[consumer].estimated_rows;
+            }
+        }
+        return static_cast<double>(rows.value_or(0)) * static_cast<double>(node.columns.size());
     }
 
     // Per node: the nodes at or below it and the size of the largest pending set among them.

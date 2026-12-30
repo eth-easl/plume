@@ -754,6 +754,19 @@ TEST_CASE("subtrees: a chain is only cut below a set that arrives much later") {
     }
 }
 
+TEST_CASE("subtrees: a late set counts with the estimate of the rename above its scan") {
+    Builder b;
+    auto chain = b.Join(b.Join(b.Scan("t"), b.Scan("u")), b.Scan("v"));
+    const NodeId scan = b.Scan("late");
+    b.plan.SetEstimatedRows(scan, std::nullopt);
+    const NodeId late = b.plan.AddRename(scan);
+    b.plan.SetEstimatedRows(late, 1000);
+    b.Join(chain, late);
+    auto subtrees = CutAfterScans(b, AdaptiveConfig());
+    CHECK(subtrees.size() == 2);
+    CHECK(StoredSets(subtrees[0].plan).size() == 3); // not `late`
+}
+
 TEST_CASE("subtrees: a plan with scans left to run isn't cut") {
     Builder b;
     auto left = b.Join(b.Scan("t"), b.Scan("u"));
