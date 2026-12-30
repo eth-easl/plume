@@ -629,6 +629,44 @@ TEST_CASE("adaptive: a final aggregate over measured partial rows is split by th
     CHECK_MSG(dsl.find("inData = all " + stored) == std::string::npos, dsl);
 }
 
+// As q6: a subquery picks the rows of `dim` that keep a part of `fact`.
+TEST_CASE("adaptive: a cheap filter producer runs in the round of the large scan it prunes") {
+    struct Case {
+        uint64_t fact_rows;     // of the scan at the end of the filter chain
+        uint64_t subquery_rows; // the subquery reads
+        bool pulled;
+    };
+    for (const Case &c : {Case{100'000, 20, true},      // one task, prunes a scan that gets every split
+                          Case{100'000, 1000, false},   // more than one task: planned from measured rows
+                          Case{50, 20, false}}) {       // a scan too small to wait for a filter
+        Builder b;
+        auto source = [&](const std::string &name, uint64_t rows) {
+            auto src = std::make_shared<SourceDescriptor>(*FakeRemoteSource(name));
+            src->cardinality = rows;
+            const NodeId n = b.Scan(src);
+            b.plan.SetEstimatedRows(n, rows);
+            return n;
+        };
+        const NodeId fact = source("fact", c.fact_rows);
+        const NodeId dim = source("dim", 30);
+        const NodeId subquery = b.SumBy(source("small", c.subquery_rows), 0);
+        b.plan.SetEstimatedRows(subquery, 1);
+        const NodeId picked = b.Join(dim, subquery, JoinKind::INNER, /*lk=*/1, /*rk=*/0);
+        b.plan.SetEstimatedRows(picked, 1);
+        b.Join(fact, picked);
+        PlannerConfig cfg = AdaptiveConfig();
+        cfg.dynamic_filter = true;
+
+        auto r0 = PlanNext(b.plan, cfg).unwrap();
+        CHECK(!b.plan.Done());
+        CHECK(LeafOf(*r0, "dim")->dynamic_filter_inputs.size() == (c.pulled ? 1 : 0));
+        if (c.pulled) {
+            CHECK(LeafOf(*r0, "fact")->dynamic_filter_inputs.size() == 1);
+        }
+        CHECK(CountOps(*r0, OpType::JOIN) == 0); // the rest still waits for the scans' rows
+    }
+}
+
 // --- subtrees ---------------------------------------------------------------------------------
 
 namespace {

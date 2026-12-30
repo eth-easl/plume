@@ -177,6 +177,79 @@ bool ReadsPrunedScan(const LogicalPlan &plan, NodeId node, const std::unordered_
     return false;
 }
 
+// Whether measuring what the nodes of `producer` outside `frontier` read can't change how they are
+// planned: they run in one task by the estimates.
+bool RunsInOneTask(const LogicalPlan &plan, NodeId producer, const std::vector<bool> &frontier,
+        const PlannerConfig &cfg) {
+    const std::vector<bool> needed = CloseUnderInputs(plan, {producer});
+    for (NodeId n = 0; n < plan.size(); n++) {
+        if (!needed[n] || frontier[n]) {
+            continue;
+        }
+        for (NodeId in : plan[n].inputs) {
+            const auto &rows = plan[in].estimated_rows;
+            if (!rows || SplitCount(cfg, *rows) > 1) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Adds the producers of dynamic filters the policy left to a later round to `proposal`, if a filter
+// (or the filters of the scan it prunes, and so on) ends up at a large scan of this round. The scan
+// runs only once, so a producer planned later comes too late: q6's subquery picks a month of
+// `date_dim`, whose filter then keeps a month of `store_sales` instead of five years. Only cheap
+// producers are added, as a scan waits for its filters, and only for scans large enough to get every
+// split: a smaller one is read faster than its filter is computed. Returns whether it added any.
+bool PullFilterProducers(const LogicalPlan &plan, const std::vector<bool> &frontier,
+        std::vector<NodeId> &proposal, const PlannerConfig &cfg) {
+    const std::vector<NodeId> &order = plan.TopologicalOrder();
+    if (std::none_of(order.begin(), order.end(),
+                     [&](NodeId n) { return frontier[n] && plan[n].kind == NodeKind::SCAN; })) {
+        return false;
+    }
+    // Every filter a static plan would use.
+    const DynamicFilterCandidates candidates = FindDynamicFilterCandidates(plan);
+    const std::vector<DynamicFilter> filters =
+        DecideDynamicFilters(plan, candidates, std::vector<bool>(plan.size(), true), cfg);
+
+    std::vector<const DynamicFilter *> useful;
+    std::vector<bool> seen(filters.size(), false);
+    for (size_t i = 0; i < filters.size(); i++) {
+        const NodeId target = filters[i].target;
+        if (frontier[target] && SplitCount(cfg, plan[target].AsScan().source->cardinality) >= cfg.max_splits) {
+            seen[i] = true;
+            useful.push_back(&filters[i]);
+        }
+    }
+    bool added = false;
+    while (!useful.empty()) {
+        const NodeId build = useful.back()->build;
+        useful.pop_back();
+        // A rename left to a later round isn't missing: the filter is built on what it renames.
+        NodeId producer = build;
+        while (!frontier[producer] && plan.IsRename(producer)) {
+            producer = plan[producer].inputs[0];
+        }
+        if (!frontier[producer]) {
+            if (!RunsInOneTask(plan, producer, frontier, cfg)) {
+                continue;
+            }
+            proposal.push_back(producer);
+            added = true;
+        }
+        // The filters pruning what the producer scans make this one more selective.
+        for (size_t i = 0; i < filters.size(); i++) {
+            if (!seen[i] && ReadsPrunedScan(plan, build, {filters[i].target})) {
+                seen[i] = true;
+                useful.push_back(&filters[i]);
+            }
+        }
+    }
+    return added;
+}
+
 // The set a round output is stored in, split as its stage writes it.
 // A set holding rows a dynamic filter pruned assumes no row count: its estimate leaves the pruning to
 // the join the filter serves, whose estimate already counts it, so its measured rows correct nothing.
@@ -219,6 +292,9 @@ Result<std::unique_ptr<PhysicalPlan>> PlanNext(LogicalPlan &plan, const PlannerC
         proposal = EmitAllPolicy().SelectFrontier(plan, cfg);
     }
     std::vector<bool> frontier = CloseUnderInputs(plan, proposal);
+    if (partial_round && cfg.dynamic_filter && PullFilterProducers(plan, frontier, proposal, cfg)) {
+        frontier = CloseUnderInputs(plan, proposal);
+    }
     if (partial_round) {
         TRYV(PullInPlaceConsumers(plan, frontier, proposal, cfg));
     }
